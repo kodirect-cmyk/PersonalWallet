@@ -2646,6 +2646,9 @@ function saveFixedReserveSetting() {
 function resetToDefaultSeedData() {
   if (!confirm('ต้องการรีเซ็ตข้อมูลกลับเป็นค่าเริ่มต้นใช่ไหมคะ?')) return;
   safeStorageSet(STORAGE_KEYS.initialized, '0');
+  uiPreferences.collapsed = {};
+  saveUiPreferences();
+  openActionDrawerKey = '';
   seedInitialDataIfFirstRun();
   loadAllStateFromStorage();
   refreshEverything();

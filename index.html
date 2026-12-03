@@ -339,11 +339,11 @@
       <div class="section-heading-row" style="margin-top:0">
         <div onclick="toggleSectionCollapse('assetInstCollapse')" style="cursor:pointer;flex:1">
           <div class="eyebrow">INSTALLMENT SCHEDULE · ครบกำหนดวันที่ 29</div>
-          <h2>ตารางผ่อนชำระ <span class="collapse-chev is-open" id="chev-assetInstCollapse">▾</span></h2>
+          <h2>ตารางผ่อนชำระ <span class="collapse-chev" id="chev-assetInstCollapse">▾</span></h2>
         </div>
         <button class="primary-small" onclick="openLiabilityEditor()">＋ เพิ่มผ่อน</button>
       </div>
-      <div id="assetInstCollapse" class="collapsible-body">
+      <div id="assetInstCollapse" class="collapsible-body" style="display:none">
         <div id="installmentSummaryCards"></div>
       </div>
       <div class="pending-total-row" onclick="toggleSectionCollapse('assetInstCollapse')" style="cursor:pointer">
@@ -357,11 +357,11 @@
       <div class="section-heading-row" style="margin-top:0">
         <div onclick="toggleSectionCollapse('assetRecCollapse')" style="cursor:pointer;flex:1">
           <div class="eyebrow">RECURRING BILLS · รายวัน / สัปดาห์ / เดือน</div>
-          <h2>รายการจ่ายประจำ <span class="collapse-chev is-open" id="chev-assetRecCollapse">▾</span></h2>
+          <h2>รายการจ่ายประจำ <span class="collapse-chev" id="chev-assetRecCollapse">▾</span></h2>
         </div>
         <button class="primary-small" onclick="openRecurringEditor()">＋ เพิ่มรายการ</button>
       </div>
-      <div id="assetRecCollapse" class="collapsible-body">
+      <div id="assetRecCollapse" class="collapsible-body" style="display:none">
         <div id="recurringBillsCards"></div>
       </div>
       <div class="pending-total-row" onclick="toggleSectionCollapse('assetRecCollapse')" style="cursor:pointer">
@@ -373,11 +373,11 @@
     <div class="section-heading-row">
       <div onclick="toggleSectionCollapse('assetAccCollapse')" style="cursor:pointer;flex:1">
         <div class="eyebrow">ACCOUNTS &amp; WALLETS</div>
-        <h2>บัญชีเงินสดพร้อมใช้ <span class="collapse-chev is-open" id="chev-assetAccCollapse">▾</span></h2>
+        <h2>บัญชีเงินสดพร้อมใช้ <span class="collapse-chev" id="chev-assetAccCollapse">▾</span></h2>
       </div>
       <button class="primary-small" onclick="openAccountEditor()">＋ เพิ่มบัญชี</button>
     </div>
-    <div id="assetAccCollapse" class="collapsible-body">
+    <div id="assetAccCollapse" class="collapsible-body" style="display:none">
       <div id="accountGroups" class="account-groups"></div>
       <section id="accountDetail" class="premium-panel account-detail" style="display:none"></section>
     </div>
@@ -385,11 +385,11 @@
     <div class="section-heading-row">
       <div onclick="toggleSectionCollapse('assetInvCollapse')" style="cursor:pointer;flex:1">
         <div class="eyebrow">INVESTMENT PORTFOLIO</div>
-        <h2>พอร์ตการลงทุน <span class="collapse-chev is-open" id="chev-assetInvCollapse">▾</span></h2>
+        <h2>พอร์ตการลงทุน <span class="collapse-chev" id="chev-assetInvCollapse">▾</span></h2>
       </div>
       <button class="primary-small" onclick="addInvestmentGroupPrompt()">＋ เพิ่มกองทุน</button>
     </div>
-    <div id="assetInvCollapse" class="collapsible-body">
+    <div id="assetInvCollapse" class="collapsible-body" style="display:none">
       <div id="investmentAssetGroups" class="account-groups"></div>
       <section id="investmentGroupDetail" class="premium-panel account-detail" style="display:none"></section>
     </div>
@@ -400,9 +400,9 @@
     <div class="card-panel" style="border-top:3px solid #20c878">
       <div class="collapsible-header" onclick="toggleSectionCollapse('optBackupCollapse')">
         <h3 style="margin:0">💾 สำรองและกู้คืนข้อมูล (Backup / Restore)</h3>
-        <span class="collapse-chev is-open" id="chev-optBackupCollapse">▾</span>
+        <span class="collapse-chev" id="chev-optBackupCollapse">▾</span>
       </div>
-      <div id="optBackupCollapse" class="collapsible-body" style="margin-top:10px">
+      <div id="optBackupCollapse" class="collapsible-body" style="display:none;margin-top:10px">
         <p class="hint">ข้อมูลทั้งหมดเก็บอยู่ในเครื่องนี้ (IndexedDB + LocalStorage) ทำงานออฟไลน์ 100% ค่ะ</p>
         <div class="backup-stats" id="backupStatsBox">กำลังตรวจสอบฐานข้อมูล...</div>
         <button class="primary-btn" style="background:linear-gradient(135deg,#18b978,#08794f);border-color:#39d99a" onclick="downloadBackupJSON()">⬇ Backup ข้อมูลทั้งหมด (ไฟล์ JSON)</button>
@@ -433,10 +433,10 @@
     <div class="card-panel quick-settings-panel">
       <div class="collapsible-header" onclick="toggleSectionCollapse('quickShortcutSettingsCollapse')">
         <h3 style="margin:0">⚡ ตั้งค่าปุ่มลัด 9 ปุ่ม</h3>
-        <span class="collapse-chev is-open" id="chev-quickShortcutSettingsCollapse">▾</span>
+        <span class="collapse-chev" id="chev-quickShortcutSettingsCollapse">▾</span>
       </div>
       <p class="hint">ตั้งค่าปุ่มลัดแยกตามรายจ่าย รายรับ และโอนเงิน แตะปุ่มในหน้าจดบัญชีเพื่อเติมข้อมูลลงฟอร์มก่อนยืนยันบันทึก</p>
-      <div id="quickShortcutSettingsCollapse" class="collapsible-body" style="margin-top:10px">
+      <div id="quickShortcutSettingsCollapse" class="collapsible-body" style="display:none;margin-top:10px">
         <div id="quickShortcutSettings"></div>
       </div>
     </div>

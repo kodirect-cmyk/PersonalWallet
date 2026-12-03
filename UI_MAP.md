@@ -69,3 +69,8 @@
 - **`#liabilityModal`:** เพิ่ม/แก้ไขสัญญาผ่อนชำระ (`#liabilityEditId`, `#liabilityName`, `#liabilityTotalInstallments`, `#liabilityPaidCount`, `#liabilityAmount`, `#liabilityLastAmount`, `#liabilityDay`, `#liabilityNextDue`, `#liabilityNote`)
 - **`#transferModal`:** โอนเงินระหว่างบัญชี (`#transferCategory`, `#transferFrom`, `#transferTo`, `#transferAmount`, `#transferDate`, `#transferNote`)
 - **`#accountModal`:** เพิ่ม/แก้ไขบัญชีเงินสด (`#accountEditId`, `#accountName`, `#accountType`, `#accountOpening`)
+
+---
+
+## 4. สถานะการพับ/กางเริ่มต้น (Collapsible Default States)
+- ทุกหัวข้อที่มีปุ่มกดเลื่อนเปิด/ปิด (`#recentHistoryCollapse`, `#sumInstCollapse`, `#sumRecCollapse`, `#assetInstCollapse`, `#assetRecCollapse`, `#assetAccCollapse`, `#assetInvCollapse`, `#optBackupCollapse`, `#optReserveCollapse`, `#quickShortcutSettingsCollapse`, `#keywordSettingsCollapse` รวมถึงลิ้นชัก 3 ปุ่มในหน้าทรัพย์สิน) มีค่าเริ่มต้นเป็น **ซ่อน (`display:none`)** ทั้งหมด
