@@ -1,4 +1,4 @@
-// Personal Wallet v2.7-public — 100% Local Storage + IndexedDB Mirror + History Editor + Dynamic AI Clipboard Summary
+// Personal Wallet v2.8-public — 100% Local Storage + IndexedDB Mirror + Multi-Frequency Recurring Bills + Dynamic AI Clipboard Summary
 
 // ============================================================================
 // 1. Storage & IndexedDB Mirror Layer
@@ -419,13 +419,126 @@ function getCurrentMonthDueInstallments() {
     .filter(x => x.metrics.remainingCount > 0 && String(x.plan.nextDueDate || '').startsWith(ymPrefix));
 }
 
+const THAI_WEEKDAY_NAMES = ['วันอาทิตย์', 'วันจันทร์', 'วันอังคาร', 'วันพุธ', 'วันพฤหัสบดี', 'วันศุกร์', 'วันเสาร์'];
+
+function parseLocalDate(dateStr) {
+  const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
+}
+
+function getRecurringFrequency(bill) {
+  const f = String(bill?.frequency || 'monthly').toLowerCase();
+  return (f === 'daily' || f === 'weekly' || f === 'monthly') ? f : 'monthly';
+}
+
+function getRecurringFrequencyLabel(freq) {
+  if (freq === 'daily') return 'รายวัน';
+  if (freq === 'weekly') return 'รายสัปดาห์';
+  return 'รายเดือน';
+}
+
+function getRecurringScheduleText(bill) {
+  const freq = getRecurringFrequency(bill);
+  if (freq === 'daily') return 'ทุกวัน';
+  if (freq === 'weekly') {
+    const wd = Number(bill.weekday);
+    const dayName = THAI_WEEKDAY_NAMES[(wd >= 0 && wd <= 6) ? wd : 1];
+    return `ทุก${dayName}`;
+  }
+  return `ทุกวันที่ ${Number(bill.dueDay) || 1}`;
+}
+
+function computeNextDueDateForFrequency(freq, dueDay = 1, weekday = 1, baseDate = new Date()) {
+  const base = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate(), 12, 0, 0);
+  if (freq === 'daily') {
+    base.setDate(base.getDate() + 1);
+    return localDateKey(base);
+  }
+  if (freq === 'weekly') {
+    const targetWd = (Number(weekday) >= 0 && Number(weekday) <= 6) ? Number(weekday) : 1;
+    let diff = (targetWd - base.getDay() + 7) % 7;
+    if (diff === 0) diff = 7;
+    base.setDate(base.getDate() + diff);
+    return localDateKey(base);
+  }
+  const day = Math.min(Math.max(1, Number(dueDay) || 1), 31);
+  let y = base.getFullYear();
+  let m = base.getMonth();
+  let maxDay = new Date(y, m + 1, 0).getDate();
+  let cand = new Date(y, m, Math.min(day, maxDay), 12, 0, 0);
+  if (cand <= base) {
+    m += 1;
+    maxDay = new Date(y, m + 1, 0).getDate();
+    cand = new Date(y, m, Math.min(day, maxDay), 12, 0, 0);
+  }
+  return localDateKey(cand);
+}
+
+function advanceRecurringNextDueDate(bill) {
+  const freq = getRecurringFrequency(bill);
+  const currentDue = parseLocalDate(bill.nextDueDate) || new Date();
+  if (freq === 'daily') {
+    currentDue.setDate(currentDue.getDate() + 1);
+    return localDateKey(currentDue);
+  }
+  if (freq === 'weekly') {
+    const targetWd = (Number(bill.weekday) >= 0 && Number(bill.weekday) <= 6) ? Number(bill.weekday) : currentDue.getDay();
+    let diff = (targetWd - currentDue.getDay() + 7) % 7;
+    if (diff === 0) diff = 7;
+    currentDue.setDate(currentDue.getDate() + diff);
+    return localDateKey(currentDue);
+  }
+  return advanceDateOneMonth(bill.nextDueDate, bill.dueDay);
+}
+
+function calcRecurringRemainingInfo(bill, refDate = new Date()) {
+  const freq = getRecurringFrequency(bill);
+  const amt = Number(bill.amount) || 0;
+  const y = refDate.getFullYear();
+  const m = refDate.getMonth();
+  const monthStart = new Date(y, m, 1, 12, 0, 0);
+  const monthEnd = new Date(y, m + 1, 0, 12, 0, 0);
+  const ymPrefix = `${y}-${String(m + 1).padStart(2, '0')}`;
+  const dueStr = String(bill.nextDueDate || '');
+  const dueDate = parseLocalDate(dueStr);
+
+  if (freq === 'daily') {
+    let start = dueDate && dueDate > monthStart ? dueDate : monthStart;
+    if (start > monthEnd) return { count: 0, totalAmount: 0 };
+    const diffDays = Math.floor((monthEnd - start) / 86400000) + 1;
+    const count = Math.max(0, diffDays);
+    return { count, totalAmount: Number((count * amt).toFixed(2)) };
+  }
+
+  if (freq === 'weekly') {
+    const targetWd = (Number(bill.weekday) >= 0 && Number(bill.weekday) <= 6)
+      ? Number(bill.weekday)
+      : (dueDate ? dueDate.getDay() : 1);
+    let cursor = dueDate && dueDate > monthStart ? new Date(dueDate) : new Date(monthStart);
+    if (cursor > monthEnd) return { count: 0, totalAmount: 0 };
+    const shift = (targetWd - cursor.getDay() + 7) % 7;
+    cursor.setDate(cursor.getDate() + shift);
+    let count = 0;
+    while (cursor <= monthEnd) {
+      count++;
+      cursor.setDate(cursor.getDate() + 7);
+    }
+    return { count, totalAmount: Number((count * amt).toFixed(2)) };
+  }
+
+  const isDue = dueStr !== '' && dueStr.slice(0, 7) <= ymPrefix;
+  return { count: isDue ? 1 : 0, totalAmount: isDue ? Number(amt.toFixed(2)) : 0 };
+}
+
 function getCurrentMonthDueRecurringBills() {
   const now = new Date();
-  const ymPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  return recurringBills.filter(b => {
-    const dueYm = String(b.nextDueDate || '').slice(0, 7);
-    return dueYm !== '' && dueYm <= ymPrefix;
-  });
+  return recurringBills
+    .map(b => {
+      const info = calcRecurringRemainingInfo(b, now);
+      return { bill: b, remainingCount: info.count, remainingAmount: info.totalAmount };
+    })
+    .filter(x => x.remainingCount > 0);
 }
 
 function advanceDateOneMonth(dateStr, dueDay) {
@@ -510,7 +623,7 @@ function payRecurringBill(billId) {
   saveTransactions();
 
   bill.lastPaidDate = todayStr;
-  bill.nextDueDate = advanceDateOneMonth(bill.nextDueDate, bill.dueDay);
+  bill.nextDueDate = advanceRecurringNextDueDate(bill);
   saveRecurringBills();
 
   refreshEverything();
@@ -1087,16 +1200,19 @@ function buildDynamicFinancialSummaryText() {
       }).join('\n')
     : '  - ไม่มีรายการผ่อนชำระ';
 
-  // 3. บิลรอชำระ & รายจ่ายประจำทุกเดือน
+  // 3. บิลรอชำระ & รายการจ่ายประจำ
   const dueRec = getCurrentMonthDueRecurringBills();
-  const dueRecTotal = dueRec.reduce((s, b) => s + (Number(b.amount) || 0), 0);
-  const allRecTotal = recurringBills.reduce((s, b) => s + (Number(b.amount) || 0), 0);
+  const dueRecTotal = dueRec.reduce((s, x) => s + x.remainingAmount, 0);
 
   const recLines = recurringBills.length
     ? recurringBills.map(b => {
-        const isDue = String(b.nextDueDate || '').slice(0, 7) <= ymPrefix;
-        const statusTxt = isDue ? `รอชำระ (ครบกำหนด ${formatThaiDate(b.nextDueDate)})` : `จ่ายรอบเดือนนี้แล้ว (รอบถัดไป ${formatThaiDate(b.nextDueDate)})`;
-        return `  - ${b.name} [หมวด: ${b.category} | ประเภท: ${b.txType || 'รายจ่าย'}]: ${fmtMoney(b.amount)} ฿/เดือน — ${statusTxt}`;
+        const freq = getRecurringFrequency(b);
+        const freqLabel = getRecurringFrequencyLabel(freq);
+        const info = calcRecurringRemainingInfo(b, now);
+        const statusTxt = info.count > 0
+          ? `รอชำระในเดือนนี้ ${info.count} ครั้ง = ${fmtMoney(info.totalAmount)} ฿ (รอบถัดไป ${formatThaiDate(b.nextDueDate)})`
+          : `จ่ายครบในเดือนนี้แล้ว (รอบถัดไป ${formatThaiDate(b.nextDueDate)})`;
+        return `  - ${b.name} (${freqLabel} · ${getRecurringScheduleText(b)}) [หมวด: ${b.category} | ประเภท: ${b.txType || 'รายจ่าย'}]: ${fmtMoney(b.amount)} ฿/ครั้ง — ${statusTxt}`;
       }).join('\n')
     : '  - ไม่มีรายการจ่ายประจำ';
 
@@ -1119,6 +1235,8 @@ function buildDynamicFinancialSummaryText() {
     }
   });
 
+  const monthCashflowNet = Number((mInc - mExp).toFixed(2));
+  const carryOverFromPrevMonth = Number((cashReady - monthCashflowNet).toFixed(2));
   const safeToSpend = cashReady - dueInstTotal - dueRecTotal - fixedMonthlyReserve;
   const netWorth = cashReady + investTotal - totalRemainingDebt;
 
@@ -1167,14 +1285,15 @@ function buildDynamicFinancialSummaryText() {
     `• เงินเหลือใช้จริง (Safe-to-Spend): ${fmtMoney(safeToSpend)} ฿`,
     `  (คำนวณจาก: เงินสด ${fmtMoney(cashReady)} − งวดผ่อนรอชำระ ${fmtMoney(dueInstTotal)} − บิลรอชำระ ${fmtMoney(dueRecTotal)}${fixedMonthlyReserve > 0 ? ' − กันสำรอง ' + fmtMoney(fixedMonthlyReserve) : ''})`,
     reserveLine ? reserveLine.trimEnd() : null,
+    `• เงินยกยอดจากเดือนก่อน: ${carryOverFromPrevMonth >= 0 ? '+' : ''}${fmtMoney(carryOverFromPrevMonth)} ฿`,
     `• รายรับเดือนนี้: +${fmtMoney(mInc)} ฿`,
     `• รายจ่าย/ลงทุนเดือนนี้: -${fmtMoney(mExp)} ฿`,
-    `• กระแสเงินสดสุทธิเดือนนี้: ${(mInc - mExp) >= 0 ? '+' : ''}${fmtMoney(mInc - mExp)} ฿`,
+    `• กระแสเงินสดสุทธิเฉพาะเดือนนี้: ${monthCashflowNet >= 0 ? '+' : ''}${fmtMoney(monthCashflowNet)} ฿`,
     ``,
     `3. งวดผ่อนรอชำระ & สัญญาผ่อนทั้งหมด (ยอดรอชำระรอบนี้: ${fmtMoney(dueInstTotal)} ฿)`,
     instLines,
     ``,
-    `4. บิลรอชำระ & รายจ่ายประจำทุกเดือน (รวมทั้งเดือน ${fmtMoney(allRecTotal)} ฿ | รอชำระรอบนี้ ${fmtMoney(dueRecTotal)} ฿)`,
+    `4. บิลรอชำระ & รายการจ่ายประจำ (ยอดรอชำระในเดือนนี้: ${fmtMoney(dueRecTotal)} ฿)`,
     recLines,
     ``,
     `5. รายรับเดือนนี้แยกตามหมวดหมู่`,
@@ -1240,7 +1359,7 @@ function renderDueAlerts() {
   const dueRec = getCurrentMonthDueRecurringBills();
 
   const totalInstAmt = dueInst.reduce((s, x) => s + x.metrics.nextInstallmentAmount, 0);
-  const totalRecAmt = dueRec.reduce((s, b) => s + (Number(b.amount) || 0), 0);
+  const totalRecAmt = dueRec.reduce((s, x) => s + x.remainingAmount, 0);
   const combinedCount = dueInst.length + dueRec.length;
   const combinedTotal = totalInstAmt + totalRecAmt;
 
@@ -1302,7 +1421,7 @@ function renderSummary() {
   const dueThisMonth = getCurrentMonthDueInstallments();
   const dueMonthlyTotal = dueThisMonth.reduce((s, x) => s + x.metrics.nextInstallmentAmount, 0);
   const dueRecThisMonth = getCurrentMonthDueRecurringBills();
-  const dueRecTotal = dueRecThisMonth.reduce((s, b) => s + (Number(b.amount) || 0), 0);
+  const dueRecTotal = dueRecThisMonth.reduce((s, x) => s + x.remainingAmount, 0);
   const totalRemainingDebt = installments.reduce((s, p) => s + calcInstallmentMetrics(p).remainingDebt, 0);
 
   const safeToSpend = cashReady - dueMonthlyTotal - dueRecTotal - fixedMonthlyReserve;
@@ -1363,21 +1482,29 @@ function renderSummary() {
   const dashRec = document.getElementById('dashboardRecurringTable');
   if (dashRec) {
     if (!recurringBills.length) {
-      dashRec.innerHTML = '<div class="empty-msg">ยังไม่มีรายการจ่ายประจำทุกเดือน</div>';
+      dashRec.innerHTML = '<div class="empty-msg">ยังไม่มีรายการจ่ายประจำ</div>';
     } else {
       dashRec.innerHTML = recurringBills.map(b => {
         const isInv = b.txType === 'ลงทุน';
-        const isDue = String(b.nextDueDate || '').slice(0, 7) <= ymPrefix;
+        const freq = getRecurringFrequency(b);
+        const freqLabel = getRecurringFrequencyLabel(freq);
+        const info = calcRecurringRemainingInfo(b, now);
+        const isDue = info.count > 0;
+        const badgeText = isDue
+          ? (freq === 'monthly'
+              ? `บิลรอชำระ (${formatThaiDate(b.nextDueDate)})`
+              : `รอจ่ายเดือนนี้ ${info.count} ครั้ง = ${fmtMoney(info.totalAmount)} ฿`)
+          : `✓ จ่ายครบเดือนนี้แล้ว (ถัดไป ${formatThaiDate(b.nextDueDate)})`;
         return `<div class="dash-inst-row">
           <div>
-            <strong>${escapeHTML(b.name)}</strong><br>
+            <strong>${escapeHTML(b.name)}</strong> <small style="color:#94a3b8">(${freqLabel})</small><br>
             <span class="rec-badge ${isInv ? 'is-invest' : ''} ${!isDue ? 'is-paid' : ''}">
-              ${isDue ? `บิลรอชำระ (${formatThaiDate(b.nextDueDate)})` : `✓ จ่ายรอบนี้แล้ว (ถัดไป ${formatThaiDate(b.nextDueDate)})`}
+              ${badgeText}
             </span>
           </div>
           <div style="text-align:right">
             <strong style="color:${isInv ? '#c4a5ff' : '#38bdf8'}">${fmtMoney(b.amount)} ฿</strong><br>
-            <small style="color:#94a3b8">ทุกวันที่ ${b.dueDay}</small>
+            <small style="color:#94a3b8">${escapeHTML(getRecurringScheduleText(b))}</small>
           </div>
         </div>`;
       }).join('');
@@ -1458,8 +1585,8 @@ function renderAnalyticsDashboard() {
   const totalInstCommitment = paidInstallmentExp + dueInstAmt;
 
   const dueRecBills = getCurrentMonthDueRecurringBills();
-  const dueRecExpense = dueRecBills.filter(b => b.txType !== 'ลงทุน').reduce((s, b) => s + (Number(b.amount) || 0), 0);
-  const dueRecInvest = dueRecBills.filter(b => b.txType === 'ลงทุน').reduce((s, b) => s + (Number(b.amount) || 0), 0);
+  const dueRecExpense = dueRecBills.filter(x => x.bill.txType !== 'ลงทุน').reduce((s, x) => s + x.remainingAmount, 0);
+  const dueRecInvest = dueRecBills.filter(x => x.bill.txType === 'ลงทุน').reduce((s, x) => s + x.remainingAmount, 0);
   const totalInvestCommitment = paidInvestExp + dueRecInvest;
 
   const segments = [
@@ -1749,36 +1876,44 @@ function renderAssets() {
   }
 
   const recBox = document.getElementById('recurringBillsCards');
-  const allRecSum = recurringBills.reduce((s, b) => s + (Number(b.amount) || 0), 0);
   const dueRecList = getCurrentMonthDueRecurringBills();
-  const dueRecSum = dueRecList.reduce((s, b) => s + (Number(b.amount) || 0), 0);
+  const dueRecSum = dueRecList.reduce((s, x) => s + x.remainingAmount, 0);
   const recTotalEl = document.getElementById('recurringMonthlyTotal');
   if (recTotalEl) {
-    recTotalEl.textContent = `${fmtMoney(allRecSum)} ฿ (บิลรอชำระ ${fmtMoney(dueRecSum)} ฿)`;
+    recTotalEl.textContent = `${fmtMoney(dueRecSum)} ฿`;
   }
 
   if (recBox) {
     if (!recurringBills.length) {
-      recBox.innerHTML = '<div class="empty-msg">ยังไม่มีรายการจ่ายประจำทุกเดือน กด "+ เพิ่มรายการประจำ" ด้านบนได้ค่ะ</div>';
+      recBox.innerHTML = '<div class="empty-msg">ยังไม่มีรายการจ่ายประจำ กด "+ เพิ่มรายการ" ด้านบนได้ค่ะ</div>';
     } else {
-      const ymPrefix = localDateKey(new Date()).slice(0, 7);
+      const now = new Date();
       recBox.innerHTML = recurringBills.map(b => {
         const isInv = b.txType === 'ลงทุน';
-        const isDue = String(b.nextDueDate || '').slice(0, 7) <= ymPrefix;
+        const freq = getRecurringFrequency(b);
+        const freqLabel = getRecurringFrequencyLabel(freq);
+        const unitLabel = freq === 'daily' ? 'ต่อวัน' : freq === 'weekly' ? 'ต่อสัปดาห์' : 'ต่อเดือน';
+        const info = calcRecurringRemainingInfo(b, now);
+        const isDue = info.count > 0;
+        const badgeText = isDue
+          ? (freq === 'monthly'
+              ? `บิลรอชำระ: ${formatThaiDate(b.nextDueDate)}`
+              : `รอจ่ายในเดือนนี้ ${info.count} ครั้ง = ${fmtMoney(info.totalAmount)} ฿ (ถัดไป ${formatThaiDate(b.nextDueDate)})`)
+          : `✓ จ่ายครบในเดือนนี้แล้ว · ถัดไป ${formatThaiDate(b.nextDueDate)}`;
         const dKey = 'rec:' + b.id;
         const isOpen = openActionDrawerKey === dKey ? ' is-open' : '';
         return `<div class="installment-card ${isDue ? 'due-highlight' : ''}">
           <div class="inst-top" onclick="toggleActionDrawer('${dKey}')" style="cursor:pointer">
             <div>
-              <div class="inst-title">${escapeHTML(b.name)}</div>
-              <div class="inst-sub">ตัดรอบทุกวันที่ ${b.dueDay} · หมวด: ${escapeHTML(b.category)} ${isInv ? '(เพิ่มเข้าพอร์ตลงทุน)' : ''}</div>
+              <div class="inst-title">${escapeHTML(b.name)} <span style="font-size:11px;font-weight:700;color:#7dd3fc">[${freqLabel}]</span></div>
+              <div class="inst-sub">${escapeHTML(getRecurringScheduleText(b))} · หมวด: ${escapeHTML(b.category)} ${isInv ? '(เพิ่มเข้าพอร์ตลงทุน)' : ''}</div>
               <span class="rec-badge ${isInv ? 'is-invest' : ''} ${!isDue ? 'is-paid' : ''}">
-                ${isDue ? `บิลรอชำระ: ${formatThaiDate(b.nextDueDate)}` : `✓ จ่ายรอบเดือนนี้แล้ว · ถัดไป ${formatThaiDate(b.nextDueDate)}`}
+                ${badgeText}
               </span>
             </div>
             <div class="inst-remain">
               <strong style="color:${isInv ? '#c4a5ff' : '#38bdf8'}">${fmtMoney(b.amount)} ฿</strong>
-              <small>ต่อเดือน</small>
+              <small>${unitLabel}</small>
             </div>
           </div>
 
@@ -1886,7 +2021,7 @@ function renderBottomBar() {
   const cashReady = totalLiquidCashBalance();
   const dueThisMonth = getCurrentMonthDueInstallments();
   const dueMonthlyTotal = dueThisMonth.reduce((s, x) => s + x.metrics.nextInstallmentAmount, 0);
-  const dueRecTotal = getCurrentMonthDueRecurringBills().reduce((s, b) => s + (Number(b.amount) || 0), 0);
+  const dueRecTotal = getCurrentMonthDueRecurringBills().reduce((s, x) => s + x.remainingAmount, 0);
   const safeToSpend = cashReady - dueMonthlyTotal - dueRecTotal - fixedMonthlyReserve;
   const totalInvestVal = totalInvestmentPortfolio();
 
@@ -2039,16 +2174,66 @@ function refreshRecurringCategorySelect(preferred = '') {
   if (preferred && list.some(c => c.name === preferred)) catEl.value = preferred;
 }
 
+function onRecurringFrequencyChange(autoUpdateNextDue = true) {
+  const freq = document.getElementById('recurringFrequency')?.value || 'monthly';
+  const grid = document.getElementById('recurringAmountScheduleGrid');
+  const amtLabel = document.getElementById('recurringAmountLabel');
+  const monthlyWrap = document.getElementById('recurringMonthlyDayWrap');
+  const weeklyWrap = document.getElementById('recurringWeeklyDayWrap');
+
+  if (freq === 'daily') {
+    if (amtLabel) amtLabel.textContent = 'ยอดเงินต่อวัน (บาท)';
+    if (monthlyWrap) monthlyWrap.style.display = 'none';
+    if (weeklyWrap) weeklyWrap.style.display = 'none';
+    if (grid) grid.style.gridTemplateColumns = '1fr';
+  } else if (freq === 'weekly') {
+    if (amtLabel) amtLabel.textContent = 'ยอดเงินต่อสัปดาห์ (บาท)';
+    if (monthlyWrap) monthlyWrap.style.display = 'none';
+    if (weeklyWrap) weeklyWrap.style.display = 'block';
+    if (grid) grid.style.gridTemplateColumns = '1fr 1fr';
+  } else {
+    if (amtLabel) amtLabel.textContent = 'ยอดเงินต่อเดือน (บาท)';
+    if (monthlyWrap) monthlyWrap.style.display = 'block';
+    if (weeklyWrap) weeklyWrap.style.display = 'none';
+    if (grid) grid.style.gridTemplateColumns = '1fr 1fr';
+  }
+
+  if (autoUpdateNextDue) {
+    syncRecurringNextDueFromSchedule();
+  }
+}
+
+function syncRecurringNextDueFromSchedule() {
+  const freq = document.getElementById('recurringFrequency')?.value || 'monthly';
+  const dueDay = Number(document.getElementById('recurringDay')?.value) || 1;
+  const weekday = Number(document.getElementById('recurringWeekday')?.value ?? 1);
+  const nextDueEl = document.getElementById('recurringNextDue');
+  if (nextDueEl) {
+    nextDueEl.value = computeNextDueDateForFrequency(freq, dueDay, weekday, new Date());
+  }
+}
+
 function openRecurringEditor(id = '') {
   const b = recurringBills.find(x => x.id === id);
-  document.getElementById('recurringModalTitle').textContent = b ? 'แก้ไขรายการจ่ายประจำทุกเดือน' : 'เพิ่มรายการจ่ายประจำทุกเดือน';
+  document.getElementById('recurringModalTitle').textContent = b ? 'แก้ไขรายการจ่ายประจำ' : 'เพิ่มรายการจ่ายประจำ';
   document.getElementById('recurringEditId').value = b ? b.id : '';
   document.getElementById('recurringName').value = b ? b.name : '';
   document.getElementById('recurringAmount').value = b ? b.amount : '';
-  document.getElementById('recurringDay').value = b ? b.dueDay : 1;
+
+  const freq = b ? getRecurringFrequency(b) : 'monthly';
+  document.getElementById('recurringFrequency').value = freq;
+  document.getElementById('recurringDay').value = b ? (b.dueDay || 1) : 1;
+  document.getElementById('recurringWeekday').value = b && b.weekday !== undefined ? String(b.weekday) : '1';
   document.getElementById('recurringTxType').value = b ? (b.txType || 'รายจ่าย') : 'รายจ่าย';
   refreshRecurringCategorySelect(b ? b.category : '');
-  document.getElementById('recurringNextDue').value = b ? b.nextDueDate : localDateKey(new Date());
+
+  onRecurringFrequencyChange(false);
+  if (b && b.nextDueDate) {
+    document.getElementById('recurringNextDue').value = b.nextDueDate;
+  } else {
+    syncRecurringNextDueFromSchedule();
+  }
+
   document.getElementById('recurringNote').value = b ? (b.note || '') : '';
   document.getElementById('recurringModal').style.display = 'flex';
 }
@@ -2056,18 +2241,33 @@ function closeRecurringEditor() { document.getElementById('recurringModal').styl
 function saveRecurringBill() {
   const id = document.getElementById('recurringEditId').value;
   const name = document.getElementById('recurringName').value.trim();
+  const frequency = document.getElementById('recurringFrequency').value || 'monthly';
   const amount = Number(document.getElementById('recurringAmount').value);
   const dueDay = Number(document.getElementById('recurringDay').value) || 1;
+  const weekday = Number(document.getElementById('recurringWeekday').value ?? 1);
   const txType = document.getElementById('recurringTxType').value;
   const category = document.getElementById('recurringCategory').value;
-  const nextDueDate = document.getElementById('recurringNextDue').value || localDateKey(new Date());
+  const nextDueDate = document.getElementById('recurringNextDue').value || computeNextDueDateForFrequency(frequency, dueDay, weekday, new Date());
   const note = document.getElementById('recurringNote').value.trim();
 
-  if (!name || !Number.isFinite(amount) || amount <= 0 || dueDay < 1 || dueDay > 31) {
-    return alert('กรุณาตรวจสอบชื่อรายการ ยอดเงิน และวันตัดรอบให้ถูกต้องค่ะ');
+  if (!name || !Number.isFinite(amount) || amount <= 0) {
+    return alert('กรุณาตรวจสอบชื่อรายการและยอดเงินให้ถูกต้องค่ะ');
+  }
+  if (frequency === 'monthly' && (dueDay < 1 || dueDay > 31)) {
+    return alert('กรุณาระบุวันตัดรอบทุกเดือนระหว่าง 1–31 ค่ะ');
   }
 
-  const payload = { name, amount: Number(amount.toFixed(2)), dueDay, txType, category, nextDueDate, note };
+  const payload = {
+    name,
+    frequency,
+    amount: Number(amount.toFixed(2)),
+    dueDay: frequency === 'monthly' ? dueDay : 1,
+    weekday: frequency === 'weekly' ? weekday : 1,
+    txType,
+    category,
+    nextDueDate,
+    note
+  };
   if (id) {
     Object.assign(recurringBills.find(x => x.id === id), payload);
   } else {
@@ -2325,7 +2525,7 @@ function renderBackupStats() {
     • รายการรายรับ-รายจ่ายทั้งหมด: <strong>${transactions.length}</strong> รายการ<br>
     • บัญชีเงินสด/ธนาคาร: <strong>${accounts.length}</strong> บัญชี (${fmtMoney(totalLiquidCashBalance())} ฿)<br>
     • สัญญาผ่อนชำระ: <strong>${installments.length}</strong> รายการ (หนี้คงเหลือ ${fmtMoney(installments.reduce((s, p) => s + calcInstallmentMetrics(p).remainingDebt, 0))} ฿)<br>
-    • รายการจ่ายประจำทุกเดือน: <strong>${recurringBills.length}</strong> รายการ (${fmtMoney(recSum)} ฿/เดือน)<br>
+    • รายการจ่ายประจำ: <strong>${recurringBills.length}</strong> รายการ (รอจ่ายเดือนนี้ ${fmtMoney(getCurrentMonthDueRecurringBills().reduce((s, x) => s + x.remainingAmount, 0))} ฿)<br>
     • เงินลงทุนทั้งหมด: <strong>${fmtMoney(totalInvestmentPortfolio())}</strong> ฿
   `;
   const resInput = document.getElementById('fixedMonthlyReserve');
@@ -2335,7 +2535,7 @@ function renderBackupStats() {
 function downloadBackupJSON() {
   const payload = {
     app: 'Personal Wallet',
-    version: '2.7-public',
+    version: '2.8-public',
     exportedAt: new Date().toISOString(),
     data: {
       transactions,

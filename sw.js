@@ -1,4 +1,4 @@
-const CACHE_NAME = 'personal-wallet-v2.7-public';
+const CACHE_NAME = 'personal-wallet-v2.8-public';
 const ASSETS = [
   './',
   './index.html',
