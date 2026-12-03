@@ -11,18 +11,111 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
   <link rel="apple-touch-icon" href="./icon-192.png">
   <link rel="stylesheet" href="./style.css">
-  <title>Personal Wallet v2.8-public</title>
+  <title>Personal Wallet v3.0</title>
 </head>
 <body>
+  <!-- PIN Lock Screen Overlay -->
+  <div id="pinLockOverlay" class="pin-overlay" style="display:none" aria-modal="true" role="dialog">
+    <div class="pin-box">
+      <div class="pin-logo">🔒</div>
+      <h2 id="pinLockTitle">ปลดล็อก Personal Wallet</h2>
+      <p id="pinLockSubtitle" class="pin-sub">กรอกรหัส PIN 4 หลักเพื่อเข้าใช้งาน</p>
+      <div class="pin-dots" id="pinDots">
+        <span></span><span></span><span></span><span></span>
+      </div>
+      <div id="pinErrorMsg" class="pin-error"></div>
+      <div class="pin-keypad">
+        <button type="button" class="pin-key" onclick="pressPinDigit('1')">1</button>
+        <button type="button" class="pin-key" onclick="pressPinDigit('2')">2</button>
+        <button type="button" class="pin-key" onclick="pressPinDigit('3')">3</button>
+        <button type="button" class="pin-key" onclick="pressPinDigit('4')">4</button>
+        <button type="button" class="pin-key" onclick="pressPinDigit('5')">5</button>
+        <button type="button" class="pin-key" onclick="pressPinDigit('6')">6</button>
+        <button type="button" class="pin-key" onclick="pressPinDigit('7')">7</button>
+        <button type="button" class="pin-key" onclick="pressPinDigit('8')">8</button>
+        <button type="button" class="pin-key" onclick="pressPinDigit('9')">9</button>
+        <button type="button" class="pin-key pin-fn" id="pinCancelBtn" style="visibility:hidden" onclick="cancelPinSetup()">ยกเลิก</button>
+        <button type="button" class="pin-key" onclick="pressPinDigit('0')">0</button>
+        <button type="button" class="pin-key pin-fn" onclick="backspacePinDigit()">⌫</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- First-Run Onboarding Setup Modal -->
+  <div id="onboardingModal" class="modal-backdrop" style="display:none;z-index:1300">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">WELCOME TO PERSONAL WALLET</div>
+          <h3>เริ่มต้นตั้งค่ากระเป๋าเงินของคุณ</h3>
+        </div>
+      </div>
+      <p class="hint">ข้อมูลทั้งหมดเก็บในเครื่อง 100% ปลอดภัยและใช้งานออฟไลน์ได้ทันที เริ่มต้นด้วยการสร้างบัญชีหลักของคุณค่ะ</p>
+
+      <label class="field-label" for="obAccountName">ชื่อบัญชีหลัก / กระเป๋าเงิน</label>
+      <input id="obAccountName" type="text" value="บัญชีธนาคารหลัก" placeholder="เช่น บัญชีธนาคารหลัก, เงินสด">
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <div>
+          <label class="field-label" for="obAccountType">ประเภทบัญชี</label>
+          <select id="obAccountType">
+            <option value="bank">บัญชีธนาคาร</option>
+            <option value="cash">เงินสด</option>
+            <option value="reserve">เงินสำรอง</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="obAccountOpening">ยอดเงินเริ่มต้น (บาท)</label>
+          <input id="obAccountOpening" type="number" step="0.01" inputmode="decimal" placeholder="0.00">
+        </div>
+      </div>
+
+      <label class="field-label" for="obCashWallet">สร้างกระเป๋า “เงินสดติดตัว” เพิ่มด้วยไหม? (ใส่ยอดเงินสด หรือเว้นว่าง)</label>
+      <input id="obCashWallet" type="number" step="0.01" inputmode="decimal" placeholder="เช่น 500 (เว้นว่างได้)">
+
+      <div class="modal-actions" style="flex-direction:column;gap:8px">
+        <button type="button" class="primary-btn" style="margin-top:0" onclick="completeOnboardingSetup()">✓ เริ่มต้นใช้งานทันที</button>
+        <button type="button" class="secondary-btn" onclick="loadSampleDemoData()">✨ ทดลองใช้ด้วยข้อมูลตัวอย่าง</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Custom App Dialog (Replaces alert / confirm / prompt) -->
+  <div id="appDialogModal" class="modal-backdrop" style="display:none;z-index:1400">
+    <div class="modal-card" style="max-width:420px">
+      <div class="modal-head" style="margin-bottom:8px">
+        <div>
+          <div class="eyebrow" id="appDialogEyebrow">PERSONAL WALLET</div>
+          <h3 id="appDialogTitle">แจ้งเตือน</h3>
+        </div>
+      </div>
+      <div id="appDialogMessage" class="dialog-message"></div>
+      <div id="appDialogInputWrap" style="display:none;margin-top:10px">
+        <input id="appDialogInput" type="text" autocomplete="off">
+      </div>
+      <div id="appDialogSelectWrap" style="display:none;margin-top:10px">
+        <label class="field-label" id="appDialogSelectLabel" for="appDialogSelect">เลือกบัญชี</label>
+        <select id="appDialogSelect" class="wide-select"></select>
+      </div>
+      <div class="modal-actions" id="appDialogActions"></div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="appToast" class="app-toast" role="status" aria-live="polite"></div>
+
   <header class="app-header">
     <div class="brand">
       <div class="brand-icon" aria-hidden="true">💼</div>
       <div>
-        <div class="brand-title">Personal Wallet <span>v2.8</span></div>
-        <div class="brand-subtitle">Local DB · จดด้วยเสียง · จัดการประวัติย้อนหลัง</div>
+        <div class="brand-title">Personal Wallet <span>v3.0</span></div>
+        <div class="brand-subtitle">Local DB · จดด้วยเสียง · สรุปวิเคราะห์ AI</div>
       </div>
     </div>
-    <div class="header-status" id="dbStatusBadge">● บันทึกในเครื่อง</div>
+    <div style="display:flex;align-items:center;gap:6px">
+      <button type="button" id="headerLockBtn" class="lock-pill-btn" style="display:none" onclick="lockAppNow()" title="ล็อกหน้าจอ">🔒</button>
+      <div class="header-status" id="dbStatusBadge">● บันทึกในเครื่อง</div>
+    </div>
   </header>
 
   <div class="nav-tabs nav-tabs-six">
@@ -31,7 +124,7 @@
     <button class="nav-tab" id="tabInvest" onclick="switchTab('invest')"><span>↗</span>ลงทุน</button>
     <button class="nav-tab" id="tabSum" onclick="switchTab('sum')"><span>▥</span>สรุปยอด</button>
     <button class="nav-tab" id="tabAssets" onclick="switchTab('assets')"><span>▣</span>ทรัพย์สิน</button>
-    <button class="nav-tab" id="tabOptions" onclick="switchTab('options')"><span>⋯</span>สำรองข้อมูล</button>
+    <button class="nav-tab" id="tabOptions" onclick="switchTab('options')"><span>⋯</span>ตั้งค่า</button>
   </div>
 
   <!-- TAB 1: จดบัญชี -->
@@ -153,7 +246,7 @@
       <label for="investAccount">ตัดเงินจากบัญชี</label>
       <select id="investAccount"></select>
       <label for="investAmount">จำนวนเงิน (บาท)</label>
-      <input id="investAmount" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="ระบุจำนวนเงิน เช่น 800">
+      <input id="investAmount" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="ระบุจำนวนเงิน เช่น 1000">
       <label for="investDate">วันที่ลงทุน</label>
       <input id="investDate" type="date">
       <label for="investNote">หมายเหตุ</label>
@@ -181,21 +274,18 @@
   <div id="pageSummary" style="display:none">
     <div id="summaryDueBanner" class="due-banner" style="display:none;margin-bottom:12px" onclick="switchTab('assets')"></div>
 
-    <!-- ปุ่มคัดลอกสรุปข้อมูลทั้งหมดลงคลิปบอร์ดสำหรับคุยกับ AI -->
     <div class="ai-copy-bar">
       <button type="button" id="copyAiSummaryBtn" class="ai-copy-btn" onclick="copyFinancialSummaryForAI()">
         📋 สรุปข้อมูลทั้งหมดลงคลิปบอร์ด (สำหรับคุยกับ AI)
       </button>
     </div>
 
-    <!-- Safe-to-Spend Hero Card -->
     <div class="safe-spend-card">
       <div class="eyebrow" style="color:#93c5fd">SAFE-TO-SPEND · เงินเหลือใช้จริงเดือนนี้</div>
       <div class="safe-spend-val" id="summaryAvailable">0.00 ฿</div>
       <div class="safe-spend-formula" id="safeSpendBreakdown">เงินสดพร้อมใช้ − งวดผ่อนรอชำระ − บิลรอชำระ</div>
     </div>
 
-    <!-- Key Balances Snapshot -->
     <div class="sum-grid">
       <div class="sum-card">
         <div class="sum-title">🏦 เงินสดพร้อมใช้</div>
@@ -219,7 +309,6 @@
       </div>
     </div>
 
-    <!-- Monthly Cashflow -->
     <div class="sum-grid">
       <div class="sum-card">
         <div class="sum-title">รายรับเดือนนี้</div>
@@ -235,7 +324,6 @@
       </div>
     </div>
 
-    <!-- Installment Quick Table in Dashboard (Collapsible) -->
     <div class="card-panel" style="margin-bottom:10px;padding:12px 14px">
       <div class="collapsible-header" onclick="toggleSectionCollapse('sumInstCollapse')">
         <div class="collapsible-title-wrap">
@@ -254,7 +342,6 @@
       </div>
     </div>
 
-    <!-- Recurring Bills Quick Table in Dashboard (Collapsible) -->
     <div class="card-panel" style="margin-bottom:13px;padding:12px 14px">
       <div class="collapsible-header" onclick="toggleSectionCollapse('sumRecCollapse')">
         <div class="collapsible-title-wrap">
@@ -280,7 +367,6 @@
       <div id="categoryBars"><div class="empty-msg">ยังไม่มีข้อมูลรายจ่ายเดือนนี้ค่ะ</div></div>
     </div>
 
-    <!-- ANALYTICS DASHBOARD -->
     <div class="chart-box analytics-dashboard-panel">
       <div class="section-title" style="margin-bottom:10px">
         <span>📈 แดชบอร์ดวิเคราะห์การเงิน</span>
@@ -291,10 +377,8 @@
         </div>
       </div>
 
-      <!-- Smart Insight Banner -->
       <div id="dashInsightCard" class="dash-insight-box">กำลังวิเคราะห์ข้อมูลการเงิน...</div>
 
-      <!-- Chart 1: Donut Chart โครงสร้างการใช้เงินเดือนนี้ -->
       <div class="dash-sub-card">
         <div class="dash-card-head">
           <strong>🍩 โครงสร้างภาระ &amp; การใช้เงินเดือนนี้</strong>
@@ -303,7 +387,6 @@
         <div id="dashDonutContainer" class="donut-layout"></div>
       </div>
 
-      <!-- Chart 2: Grouped Bar Chart รายรับ vs รายจ่าย -->
       <div class="dash-sub-card">
         <div class="dash-card-head">
           <strong>📊 เปรียบเทียบ รายรับ vs รายจ่าย</strong>
@@ -312,7 +395,6 @@
         <div id="dashIncomeExpenseChart" class="svg-chart-wrap"></div>
       </div>
 
-      <!-- Chart 3: Line/Area Chart แนวโน้มพอร์ตลงทุน vs หนี้ผ่อนคงเหลือ -->
       <div class="dash-sub-card" style="margin-bottom:0">
         <div class="dash-card-head">
           <strong>📉 แนวโน้มพอร์ตลงทุน vs หนี้ผ่อนคงเหลือ</strong>
@@ -334,11 +416,10 @@
       </div>
     </section>
 
-    <!-- ตารางผ่อนชำระแยกตามรายการ -->
     <section class="premium-panel liability-pending-panel">
       <div class="section-heading-row" style="margin-top:0">
         <div onclick="toggleSectionCollapse('assetInstCollapse')" style="cursor:pointer;flex:1">
-          <div class="eyebrow">INSTALLMENT SCHEDULE · ครบกำหนดวันที่ 29</div>
+          <div class="eyebrow">INSTALLMENT SCHEDULE</div>
           <h2>ตารางผ่อนชำระ <span class="collapse-chev" id="chev-assetInstCollapse">▾</span></h2>
         </div>
         <button class="primary-small" onclick="openLiabilityEditor()">＋ เพิ่มผ่อน</button>
@@ -352,7 +433,6 @@
       </div>
     </section>
 
-    <!-- รายการจ่ายประจำ (Recurring Bills) -->
     <section class="premium-panel recurring-panel">
       <div class="section-heading-row" style="margin-top:0">
         <div onclick="toggleSectionCollapse('assetRecCollapse')" style="cursor:pointer;flex:1">
@@ -397,15 +477,36 @@
 
   <!-- TAB 6: สำรองข้อมูล & ตั้งค่า -->
   <div id="pageOptions" class="content-page" style="display:none">
+    <!-- Security PIN Lock -->
+    <div class="card-panel" style="border-top:3px solid #38bdf8">
+      <div class="collapsible-header" onclick="toggleSectionCollapse('optSecurityCollapse')">
+        <h3 style="margin:0">🔐 ความปลอดภัย &amp; รหัส PIN ล็อกแอป</h3>
+        <span class="collapse-chev" id="chev-optSecurityCollapse">▾</span>
+      </div>
+      <div id="optSecurityCollapse" class="collapsible-body" style="display:none;margin-top:10px">
+        <p class="hint">ตั้งรหัส PIN 4 หลักเพื่อป้องกันคนอื่นเปิดดูข้อมูลการเงินในเครื่องของคุณ</p>
+        <div class="quick-visibility-row" style="margin-bottom:8px">
+          <span>สถานะล็อกด้วยรหัส PIN</span>
+          <span id="pinStatusBadge" class="collapse-badge">ปิดใช้งานอยู่</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" id="pinSetupBtn" class="primary-small" style="flex:1" onclick="startPinSetupFlow()">ตั้งรหัส PIN 4 หลัก</button>
+          <button type="button" id="pinDisableBtn" class="secondary-btn" style="flex:1;min-height:38px;display:none;border-color:#fb7185;color:#fda4af" onclick="disablePinFlow()">ปิดการใช้ PIN</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Backup & Restore -->
     <div class="card-panel" style="border-top:3px solid #20c878">
       <div class="collapsible-header" onclick="toggleSectionCollapse('optBackupCollapse')">
         <h3 style="margin:0">💾 สำรองและกู้คืนข้อมูล (Backup / Restore)</h3>
         <span class="collapse-chev" id="chev-optBackupCollapse">▾</span>
       </div>
       <div id="optBackupCollapse" class="collapsible-body" style="display:none;margin-top:10px">
-        <p class="hint">ข้อมูลทั้งหมดเก็บอยู่ในเครื่องนี้ (IndexedDB + LocalStorage) ทำงานออฟไลน์ 100% ค่ะ</p>
+        <div class="backup-warning-box">⚠️ <strong>สำคัญ:</strong> ข้อมูลเก็บอยู่ในเครื่องนี้เท่านั้น แนะนำให้กดสำรองข้อมูลเก็บไว้ใน LINE / Google Drive เดือนละครั้งเพื่อป้องกันข้อมูลหายหากเปลี่ยนเครื่องหรือลบแอปค่ะ</div>
         <div class="backup-stats" id="backupStatsBox">กำลังตรวจสอบฐานข้อมูล...</div>
-        <button class="primary-btn" style="background:linear-gradient(135deg,#18b978,#08794f);border-color:#39d99a" onclick="downloadBackupJSON()">⬇ Backup ข้อมูลทั้งหมด (ไฟล์ JSON)</button>
+        <button class="primary-btn" style="background:linear-gradient(135deg,#18b978,#08794f);border-color:#39d99a" onclick="shareOrDownloadBackupJSON()">📤 แชร์ / ส่งออกไฟล์สำรองข้อมูล (JSON)</button>
+        <button class="secondary-btn" style="width:100%;margin-top:8px" onclick="downloadBackupJSON()">⬇ บันทึกไฟล์ JSON ลงเครื่องโดยตรง</button>
         <button class="secondary-btn" style="width:100%;margin-top:8px" onclick="downloadTransactionsCSV()">📊 ส่งออกรายการบัญชี (ไฟล์ CSV / Excel)</button>
         <label class="secondary-btn restore-label" for="restoreFileInput" style="display:flex;align-items:center;justify-content:center;width:100%;margin-top:8px;cursor:pointer;border-color:#38bdf8;color:#7dd3fc">
           ⬆ Restore กู้คืนข้อมูลจากไฟล์ JSON
@@ -414,9 +515,10 @@
       </div>
     </div>
 
+    <!-- Reserve & Reset -->
     <div class="card-panel" style="border-top:3px solid #f8c84e">
       <div class="collapsible-header" onclick="toggleSectionCollapse('optReserveCollapse')">
-        <h3 style="margin:0">⚙️ เงินสำรอง &amp; รีเซ็ตข้อมูลตั้งต้น</h3>
+        <h3 style="margin:0">⚙️ เงินสำรอง &amp; ข้อมูลเริ่มต้น</h3>
         <span class="collapse-chev" id="chev-optReserveCollapse">▾</span>
       </div>
       <div id="optReserveCollapse" class="collapsible-body" style="display:none;margin-top:10px">
@@ -426,10 +528,12 @@
           <input type="number" id="fixedMonthlyReserve" step="0.01" placeholder="0.00">
           <button type="button" class="primary-small" onclick="saveFixedReserveSetting()">บันทึก</button>
         </div>
-        <button type="button" class="secondary-btn" style="width:100%;margin-top:12px;border-color:#f8c84e;color:#fde047" onclick="resetToDefaultSeedData()">🔄 รีเซ็ตเป็นค่าเริ่มต้น</button>
+        <button type="button" class="secondary-btn" style="width:100%;margin-top:12px;border-color:#38bdf8;color:#7dd3fc" onclick="loadSampleDemoData()">✨ โหลดข้อมูลตัวอย่างเพื่อทดลองระบบ</button>
+        <button type="button" class="secondary-btn" style="width:100%;margin-top:8px;border-color:#fb7185;color:#fda4af" onclick="resetToDefaultSeedData()">🗑️ ล้างข้อมูลทั้งหมด (เริ่มใหม่)</button>
       </div>
     </div>
 
+    <!-- Quick Shortcuts -->
     <div class="card-panel quick-settings-panel">
       <div class="collapsible-header" onclick="toggleSectionCollapse('quickShortcutSettingsCollapse')">
         <h3 style="margin:0">⚡ ตั้งค่าปุ่มลัด 9 ปุ่ม</h3>
@@ -441,24 +545,47 @@
       </div>
     </div>
 
+    <!-- Keywords -->
     <div class="card-panel">
       <div class="collapsible-header" onclick="toggleSectionCollapse('keywordSettingsCollapse')">
         <h3 style="margin:0">🎙️ จัดการหมวดหมู่ &amp; Keyword เสียงพูด</h3>
         <span class="collapse-chev" id="chev-keywordSettingsCollapse">▾</span>
       </div>
-      <div id="keywordSettingsCollapse" class="collapsible-body" style="margin-top:10px">
-      <p class="hint">เลือกประเภทด้านล่าง แล้วแตะชื่อหมวดหมู่เพื่อกาง/พับคำศัพท์เสียงพูดค่ะ</p>
-      <div class="sub-tabs-bar" id="keywordSubTabs">
-        <button type="button" class="sub-tab-btn active" data-kw-tab="expense" onclick="switchKeywordSubTab('expense')">− รายจ่าย</button>
-        <button type="button" class="sub-tab-btn" data-kw-tab="income" onclick="switchKeywordSubTab('income')">＋ รายรับ</button>
-        <button type="button" class="sub-tab-btn" data-kw-tab="investment" onclick="switchKeywordSubTab('investment')">↗ ออม/ลงทุน</button>
+      <div id="keywordSettingsCollapse" class="collapsible-body" style="display:none;margin-top:10px">
+        <p class="hint">เลือกประเภทด้านล่าง แล้วแตะชื่อหมวดหมู่เพื่อกาง/พับคำศัพท์เสียงพูดค่ะ</p>
+        <div class="sub-tabs-bar" id="keywordSubTabs">
+          <button type="button" class="sub-tab-btn active" data-kw-tab="expense" onclick="switchKeywordSubTab('expense')">− รายจ่าย</button>
+          <button type="button" class="sub-tab-btn" data-kw-tab="income" onclick="switchKeywordSubTab('income')">＋ รายรับ</button>
+          <button type="button" class="sub-tab-btn" data-kw-tab="investment" onclick="switchKeywordSubTab('investment')">↗ ออม/ลงทุน</button>
+        </div>
+        <div id="keywordGroups"></div>
       </div>
-      <div id="keywordGroups"></div>
+    </div>
+
+    <!-- Built-in User Guide -->
+    <div class="card-panel" style="border-top:3px solid #a879ff">
+      <div class="collapsible-header" onclick="toggleSectionCollapse('optUserGuideCollapse')">
+        <h3 style="margin:0">📖 คู่มือการใช้งาน &amp; เคล็ดลับ</h3>
+        <span class="collapse-chev" id="chev-optUserGuideCollapse">▾</span>
+      </div>
+      <div id="optUserGuideCollapse" class="collapsible-body" style="display:none;margin-top:10px">
+        <div class="guide-item">
+          <strong>1. เงินเหลือใช้จริง (Safe-to-Spend) คืออะไร?</strong>
+          <p>คือเงินสดพร้อมใช้ทั้งหมด หักลบด้วยงวดผ่อนที่รอจ่ายในเดือนนี้ บิลประจำที่เหลือในเดือนนี้ และเงินกันสำรองฉุกเฉิน ทำให้คุณรู้ทันทีว่าเดือนนี้ใช้เงินได้จริงอีกเท่าไหร่โดยไม่กระทบค่าใช้จ่ายจำเป็น</p>
+        </div>
+        <div class="guide-item">
+          <strong>2. วิธีสั่งจดบัญชีด้วยเสียงให้แม่นยำ</strong>
+          <p>แตะปุ่มไมค์ 🎤 แล้วพูดสั้นๆ เช่น <em>“ค่ากาแฟ 65 บาท”</em>, <em>“เมื่อวานเติมน้ำมัน 500 บาท”</em> หรือ <em>“รายรับโบนัส 3000 บาท”</em> ระบบจะแยกวันที่ หมวดหมู่ และจำนวนเงินให้อัตโนมัติ</p>
+        </div>
+        <div class="guide-item">
+          <strong>3. วิธีใช้ปุ่มสรุปข้อมูลคุยกับ AI</strong>
+          <p>ไปที่แท็บ <strong>สรุปยอด</strong> แล้วกดปุ่ม <em>“สรุปข้อมูลทั้งหมดลงคลิปบอร์ด”</em> จากนั้นเปิดแอป AI (เช่น Gemini / ChatGPT) กดวางข้อความ แล้วพิมพ์ถามแผนการเงินหรือให้ช่วยวิเคราะห์จุดรั่วไหลได้ทันที</p>
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- MODAL: ดูประวัติทั้งหมด + ค้นหา + กรอง + เพิ่ม/แก้ไข/ลบ -->
+  <!-- MODAL: ดูประวัติทั้งหมด -->
   <div id="allHistoryModal" class="modal-backdrop" style="display:none" onclick="if(event.target===this)closeAllHistoryModal()">
     <div class="modal-card modal-card-tall">
       <div class="modal-head">
@@ -525,13 +652,11 @@
       <label class="field-label" for="txEditCategory">หมวดหมู่ / กองทุน</label>
       <select id="txEditCategory" class="wide-select"></select>
 
-      <!-- Single Account (รายจ่าย / รายรับ / ลงทุน) -->
       <div id="txEditSingleAccWrap">
         <label class="field-label" for="txEditAccount" id="txEditAccountLabel">บัญชี / กระเป๋าเงิน</label>
         <select id="txEditAccount" class="wide-select"></select>
       </div>
 
-      <!-- Transfer Accounts (โอน) -->
       <div id="txEditTransferAccWrap" style="display:none">
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
           <div>
@@ -555,7 +680,7 @@
     </div>
   </div>
 
-  <!-- MODAL: เพิ่ม/แก้ไขรายการจ่ายประจำ (รองรับ รายวัน / รายสัปดาห์ / รายเดือน) -->
+  <!-- MODAL: เพิ่ม/แก้ไขรายการจ่ายประจำ -->
   <div id="recurringModal" class="modal-backdrop" style="display:none" onclick="if(event.target===this)closeRecurringEditor()">
     <div class="modal-card">
       <div class="modal-head">
@@ -579,7 +704,7 @@
       <div id="recurringAmountScheduleGrid" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px">
         <div>
           <label class="field-label" id="recurringAmountLabel" for="recurringAmount">ยอดเงินต่อเดือน (บาท)</label>
-          <input id="recurringAmount" type="number" min="0.01" step="0.01" placeholder="169.00">
+          <input id="recurringAmount" type="number" min="0.01" step="0.01" placeholder="199.00">
         </div>
         <div id="recurringMonthlyDayWrap">
           <label class="field-label" for="recurringDay">วันตัดรอบทุกเดือน (1-31)</label>
@@ -635,7 +760,7 @@
       </div>
       <input type="hidden" id="liabilityEditId">
       <label class="field-label">ชื่อสินค้า / รายการผ่อน</label>
-      <input id="liabilityName" type="text" placeholder="เช่น ผ่อนสมาร์ทโฟน, ผ่อนอุปกรณ์">
+      <input id="liabilityName" type="text" placeholder="เช่น ผ่อนสมาร์ทโฟน, ผ่อนเครื่องใช้ไฟฟ้า">
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
         <div>
           <label class="field-label">จำนวนงวดทั้งหมด</label>
@@ -659,7 +784,7 @@
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
         <div>
           <label class="field-label">วันครบกำหนด (1-31)</label>
-          <input id="liabilityDay" type="number" min="1" max="31" value="29">
+          <input id="liabilityDay" type="number" min="1" max="31" value="25">
         </div>
         <div>
           <label class="field-label">งวดถัดไปวันที่</label>

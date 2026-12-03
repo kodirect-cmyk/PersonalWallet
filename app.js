@@ -1,4 +1,4 @@
-// Personal Wallet v2.8-public — 100% Local Storage + IndexedDB Mirror + Multi-Frequency Recurring Bills + Dynamic AI Clipboard Summary
+// Personal Wallet v3.0-store — 100% Offline-First + PIN Lock + Custom UI Dialogs + Web Share Backup
 
 // ============================================================================
 // 1. Storage & IndexedDB Mirror Layer
@@ -13,7 +13,9 @@ const STORAGE_KEYS = {
   fixedReserve: 'pw_v2_fixed_reserve',
   initialized: 'pw_v2_initialized',
   quickShortcuts: 'pw_v2_quick_shortcuts',
-  uiPreferences: 'pw_v2_ui_preferences'
+  uiPreferences: 'pw_v2_ui_preferences',
+  pinCode: 'pw_v3_pin_code',
+  onboardingDone: 'pw_v3_onboarding_done'
 };
 
 function safeStorageGet(key, fallback = null) {
@@ -35,6 +37,13 @@ function safeStorageSet(key, value) {
     console.error('LocalStorage write error:', key, e);
     return false;
   }
+}
+
+function safeStorageRemove(key) {
+  try {
+    localStorage.removeItem(key);
+    removeFromIndexedDB(key);
+  } catch (_) {}
 }
 
 function safeJSON(key, fallback, validator = null) {
@@ -73,6 +82,14 @@ async function mirrorToIndexedDB(key, value) {
   } catch (_) {}
 }
 
+async function removeFromIndexedDB(key) {
+  try {
+    const db = await openWalletIDB();
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).delete(key);
+  } catch (_) {}
+}
+
 async function restoreFromIndexedDBIfNeeded() {
   if (safeStorageGet(STORAGE_KEYS.initialized, null) === '1') return false;
   try {
@@ -99,17 +116,363 @@ async function restoreFromIndexedDBIfNeeded() {
 }
 
 // ============================================================================
+// 1B. Custom UI Dialogs, Toast, PIN Security & Onboarding (Store UX)
+// ============================================================================
+let toastTimer = null;
+function showToast(message, type = 'info') {
+  const el = document.getElementById('appToast');
+  if (!el) return;
+  el.textContent = message;
+  el.className = 'app-toast show' + (type === 'error' ? ' is-error' : type === 'success' ? ' is-success' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.classList.remove('show');
+  }, 2600);
+}
+
+function showAppDialog({ eyebrow = 'PERSONAL WALLET', title = 'แจ้งเตือน', message = '', mode = 'alert', defaultValue = '', inputType = 'text', selectOptions = [], selectLabel = 'เลือกบัญชี', okText = 'ตกลง', cancelText = 'ยกเลิก', isDanger = false }) {
+  return new Promise(resolve => {
+    const modal = document.getElementById('appDialogModal');
+    if (!modal) return resolve(mode === 'confirm' ? false : null);
+
+    document.getElementById('appDialogEyebrow').textContent = eyebrow;
+    document.getElementById('appDialogTitle').textContent = title;
+    document.getElementById('appDialogMessage').textContent = message;
+
+    const inputWrap = document.getElementById('appDialogInputWrap');
+    const inputEl = document.getElementById('appDialogInput');
+    const selectWrap = document.getElementById('appDialogSelectWrap');
+    const selectEl = document.getElementById('appDialogSelect');
+    const actionsEl = document.getElementById('appDialogActions');
+
+    inputWrap.style.display = mode === 'prompt' ? 'block' : 'none';
+    selectWrap.style.display = mode === 'select' ? 'block' : 'none';
+
+    if (mode === 'prompt') {
+      inputEl.type = inputType;
+      inputEl.value = defaultValue;
+    }
+    if (mode === 'select') {
+      document.getElementById('appDialogSelectLabel').textContent = selectLabel;
+      selectEl.innerHTML = selectOptions.map(o => `<option value="${escapeHTML(o.value)}">${escapeHTML(o.label)}</option>`).join('');
+      if (defaultValue) selectEl.value = defaultValue;
+    }
+
+    const closeWith = (val) => {
+      modal.style.display = 'none';
+      resolve(val);
+    };
+
+    actionsEl.innerHTML = '';
+    if (mode !== 'alert') {
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'secondary-btn';
+      cancelBtn.textContent = cancelText;
+      cancelBtn.onclick = () => closeWith(mode === 'confirm' ? false : null);
+      actionsEl.appendChild(cancelBtn);
+    }
+
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.className = 'primary-btn';
+    okBtn.style.marginTop = '0';
+    if (isDanger) {
+      okBtn.style.background = 'linear-gradient(135deg,#e9435b,#b91f3b)';
+      okBtn.style.borderColor = '#ff7083';
+    }
+    okBtn.textContent = okText;
+    okBtn.onclick = () => {
+      if (mode === 'confirm') closeWith(true);
+      else if (mode === 'prompt') closeWith(inputEl.value);
+      else if (mode === 'select') closeWith(selectEl.value);
+      else closeWith(true);
+    };
+    actionsEl.appendChild(okBtn);
+
+    modal.style.display = 'flex';
+    if (mode === 'prompt') setTimeout(() => { inputEl.focus(); inputEl.select(); }, 50);
+  });
+}
+
+function appAlert(message, title = 'แจ้งเตือน') {
+  return showAppDialog({ title, message, mode: 'alert', okText: 'ตกลง' });
+}
+
+function appConfirm(message, title = 'ยืนยันรายการ', isDanger = false) {
+  return showAppDialog({ title, message, mode: 'confirm', okText: 'ยืนยัน', cancelText: 'ยกเลิก', isDanger });
+}
+
+function appPrompt(message, defaultValue = '', title = 'กรอกข้อมูล', inputType = 'text') {
+  return showAppDialog({ title, message, mode: 'prompt', defaultValue, inputType, okText: 'บันทึก', cancelText: 'ยกเลิก' });
+}
+
+function appSelectAccountPrompt(message, title = 'เลือกบัญชีตัดจ่าย') {
+  if (!accounts.length) return Promise.resolve('');
+  if (accounts.length === 1) return Promise.resolve(accounts[0].id);
+  const mainId = (accounts.find(a => a.id === 'acc-main-bank') || accounts[0]).id;
+  return showAppDialog({
+    title,
+    message,
+    mode: 'select',
+    defaultValue: mainId,
+    selectLabel: 'ตัดเงินจากบัญชี',
+    selectOptions: accounts.map(a => ({ value: a.id, label: `${a.name} (${fmtMoney(accountBalance(a))} ฿)` })),
+    okText: 'ยืนยันชำระ',
+    cancelText: 'ยกเลิก'
+  });
+}
+
+// --- PIN Lock Logic ---
+let pinEntryBuffer = '';
+let pinMode = 'unlock'; // 'unlock' | 'setup1' | 'setup2' | 'disable'
+let pinTempFirst = '';
+
+function updatePinDots() {
+  const dots = document.querySelectorAll('#pinDots span');
+  dots.forEach((d, idx) => d.classList.toggle('filled', idx < pinEntryBuffer.length));
+}
+
+function updatePinSettingsUI() {
+  const hasPin = /^\d{4}$/.test(safeStorageGet(STORAGE_KEYS.pinCode, ''));
+  const badge = document.getElementById('pinStatusBadge');
+  const setupBtn = document.getElementById('pinSetupBtn');
+  const disableBtn = document.getElementById('pinDisableBtn');
+  const lockHeaderBtn = document.getElementById('headerLockBtn');
+
+  if (badge) {
+    badge.textContent = hasPin ? 'เปิดใช้งานอยู่' : 'ปิดใช้งานอยู่';
+    badge.style.color = hasPin ? '#6ee7b7' : '#94a3b8';
+    badge.style.borderColor = hasPin ? 'rgba(52,211,153,.4)' : 'rgba(148,163,184,.3)';
+  }
+  if (setupBtn) setupBtn.textContent = hasPin ? 'เปลี่ยนรหัส PIN 4 หลัก' : 'ตั้งรหัส PIN 4 หลัก';
+  if (disableBtn) disableBtn.style.display = hasPin ? 'inline-block' : 'none';
+  if (lockHeaderBtn) lockHeaderBtn.style.display = hasPin ? 'grid' : 'none';
+}
+
+function openPinOverlay(mode) {
+  pinMode = mode;
+  pinEntryBuffer = '';
+  if (mode === 'setup1') pinTempFirst = '';
+  updatePinDots();
+  document.getElementById('pinErrorMsg').textContent = '';
+  const cancelBtn = document.getElementById('pinCancelBtn');
+  cancelBtn.style.visibility = mode === 'unlock' ? 'hidden' : 'visible';
+
+  const titleEl = document.getElementById('pinLockTitle');
+  const subEl = document.getElementById('pinLockSubtitle');
+  if (mode === 'unlock') {
+    titleEl.textContent = 'ปลดล็อก Personal Wallet';
+    subEl.textContent = 'กรอกรหัส PIN 4 หลักเพื่อเข้าใช้งาน';
+  } else if (mode === 'setup1') {
+    titleEl.textContent = 'ตั้งรหัส PIN ใหม่';
+    subEl.textContent = 'กำหนดรหัสตัวเลข 4 หลัก';
+  } else if (mode === 'setup2') {
+    titleEl.textContent = 'ยืนยันรหัส PIN อีกครั้ง';
+    subEl.textContent = 'กรอกรหัส 4 หลักเดิมเพื่อยืนยัน';
+  } else if (mode === 'disable') {
+    titleEl.textContent = 'ยืนยันปิดรหัส PIN';
+    subEl.textContent = 'กรอกรหัส PIN ปัจจุบันเพื่อปิดการล็อก';
+  }
+
+  document.getElementById('pinLockOverlay').style.display = 'flex';
+}
+
+function cancelPinSetup() {
+  if (pinMode === 'unlock') return;
+  document.getElementById('pinLockOverlay').style.display = 'none';
+  pinEntryBuffer = '';
+}
+
+function lockAppNow() {
+  if (/^\d{4}$/.test(safeStorageGet(STORAGE_KEYS.pinCode, ''))) {
+    openPinOverlay('unlock');
+  }
+}
+
+function backspacePinDigit() {
+  pinEntryBuffer = pinEntryBuffer.slice(0, -1);
+  updatePinDots();
+  document.getElementById('pinErrorMsg').textContent = '';
+}
+
+function pressPinDigit(digit) {
+  if (pinEntryBuffer.length >= 4) return;
+  pinEntryBuffer += digit;
+  updatePinDots();
+
+  if (pinEntryBuffer.length === 4) {
+    const entered = pinEntryBuffer;
+    setTimeout(() => {
+      const savedPin = safeStorageGet(STORAGE_KEYS.pinCode, '');
+      if (pinMode === 'unlock') {
+        if (entered === savedPin) {
+          document.getElementById('pinLockOverlay').style.display = 'none';
+          pinEntryBuffer = '';
+        } else {
+          pinEntryBuffer = '';
+          updatePinDots();
+          document.getElementById('pinErrorMsg').textContent = 'รหัส PIN ไม่ถูกต้อง ลองใหม่อีกครั้งค่ะ';
+        }
+      } else if (pinMode === 'setup1') {
+        pinTempFirst = entered;
+        openPinOverlay('setup2');
+      } else if (pinMode === 'setup2') {
+        if (entered === pinTempFirst) {
+          safeStorageSet(STORAGE_KEYS.pinCode, entered);
+          document.getElementById('pinLockOverlay').style.display = 'none';
+          updatePinSettingsUI();
+          showToast('ตั้งรหัส PIN เรียบร้อยแล้วค่ะ', 'success');
+        } else {
+          document.getElementById('pinErrorMsg').textContent = 'รหัส PIN ไม่ตรงกัน กรุณาตั้งใหม่ค่ะ';
+          setTimeout(() => openPinOverlay('setup1'), 700);
+        }
+      } else if (pinMode === 'disable') {
+        if (entered === savedPin) {
+          safeStorageRemove(STORAGE_KEYS.pinCode);
+          document.getElementById('pinLockOverlay').style.display = 'none';
+          updatePinSettingsUI();
+          showToast('ปิดการใช้รหัส PIN แล้วค่ะ', 'info');
+        } else {
+          pinEntryBuffer = '';
+          updatePinDots();
+          document.getElementById('pinErrorMsg').textContent = 'รหัส PIN ปัจจุบันไม่ถูกต้องค่ะ';
+        }
+      }
+    }, 120);
+  }
+}
+
+function startPinSetupFlow() { openPinOverlay('setup1'); }
+function disablePinFlow() { openPinOverlay('disable'); }
+
+// --- First-Run Onboarding & Sample Demo Data ---
+function checkOnboardingIfNeeded() {
+  const done = safeStorageGet(STORAGE_KEYS.onboardingDone, null) === '1';
+  if (!done && accounts.length === 0 && transactions.length === 0) {
+    document.getElementById('onboardingModal').style.display = 'flex';
+  }
+}
+
+function completeOnboardingSetup() {
+  const name = document.getElementById('obAccountName').value.trim() || 'บัญชีธนาคารหลัก';
+  const type = document.getElementById('obAccountType').value || 'bank';
+  const opening = Number(document.getElementById('obAccountOpening').value) || 0;
+  const cashVal = Number(document.getElementById('obCashWallet').value);
+
+  accounts.push({
+    id: 'acc-main-bank',
+    name,
+    type,
+    opening: Number(opening.toFixed(2)),
+    hiddenTxKeys: []
+  });
+
+  if (Number.isFinite(cashVal) && cashVal > 0) {
+    accounts.push({
+      id: 'acc-cash-' + Date.now(),
+      name: 'เงินสดติดตัว',
+      type: 'cash',
+      opening: Number(cashVal.toFixed(2)),
+      hiddenTxKeys: []
+    });
+  }
+
+  saveAccounts();
+  safeStorageSet(STORAGE_KEYS.onboardingDone, '1');
+  document.getElementById('onboardingModal').style.display = 'none';
+  refreshEverything();
+  showToast('พร้อมใช้งานแล้วค่ะ! เริ่มจดรายการแรกได้เลย', 'success');
+}
+
+async function loadSampleDemoData() {
+  const modalOpen = document.getElementById('onboardingModal')?.style.display === 'flex';
+  if (!modalOpen && (accounts.length > 0 || transactions.length > 0)) {
+    const ok = await appConfirm('ข้อมูลปัจจุบันในเครื่องจะถูกแทนที่ด้วยข้อมูลตัวอย่างสำหรับทดลองใช้งาน ยืนยันไหมคะ?', 'โหลดข้อมูลตัวอย่าง', true);
+    if (!ok) return;
+  }
+
+  const today = new Date();
+  const ym = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+  const todayStr = localDateKey(today);
+
+  accounts = [
+    { id: 'acc-main-bank', name: 'บัญชีธนาคารหลัก', type: 'bank', opening: 18500, hiddenTxKeys: [] },
+    { id: 'acc-cash-1', name: 'เงินสดติดตัว', type: 'cash', opening: 1500, hiddenTxKeys: [] }
+  ];
+  investState = {
+    'กองทุนดัชนีหุ้น': { base: 12000, hiddenKeys: [] }
+  };
+  installments = [
+    {
+      id: 'inst-demo-1',
+      name: 'ผ่อนสมาร์ทโฟน 0%',
+      totalInstallments: 10,
+      paidCount: 6,
+      regularAmount: 1500,
+      lastAmount: 1500,
+      dueDay: 25,
+      nextDueDate: `${ym}-25`,
+      note: 'ตัวอย่างรายการผ่อนชำระ'
+    }
+  ];
+  recurringBills = [
+    {
+      id: 'rec-demo-1',
+      name: 'ค่าอินเทอร์เน็ตมือถือ',
+      frequency: 'monthly',
+      amount: 299,
+      dueDay: 15,
+      weekday: 1,
+      txType: 'รายจ่าย',
+      category: 'ค่าเน็ต/รายเดือน',
+      nextDueDate: `${ym}-15`,
+      note: 'ตัวอย่างบิลรายเดือน'
+    },
+    {
+      id: 'rec-demo-2',
+      name: 'ออม DCA กองทุนดัชนี',
+      frequency: 'monthly',
+      amount: 1000,
+      dueDay: 28,
+      weekday: 1,
+      txType: 'ลงทุน',
+      category: 'กองทุนดัชนีหุ้น',
+      nextDueDate: `${ym}-28`,
+      note: 'ตัวอย่างออมลงทุนประจำ'
+    }
+  ];
+  transactions = [
+    { id: 'tx-demo-1', date: `${ym}-01`, time: '09:00', type: 'รายรับ', category: 'รายรับหลักประจำเดือน', accountId: 'acc-main-bank', amount: 25000, note: 'เงินเดือนตัวอย่าง' },
+    { id: 'tx-demo-2', date: todayStr, time: '08:30', type: 'รายจ่าย', category: 'อาหาร/ของกิน', accountId: 'acc-cash-1', amount: 120, note: 'ข้าวเช้า + กาแฟ' },
+    { id: 'tx-demo-3', date: todayStr, time: '12:15', type: 'รายจ่าย', category: 'ค่าเดินทาง/น้ำมัน', accountId: 'acc-main-bank', amount: 300, note: 'เติมน้ำมัน' }
+  ];
+  fixedMonthlyReserve = 2000;
+
+  saveAccounts();
+  saveInvestState();
+  saveInstallments();
+  saveRecurringBills();
+  saveTransactions();
+  safeStorageSet(STORAGE_KEYS.fixedReserve, String(fixedMonthlyReserve));
+  safeStorageSet(STORAGE_KEYS.initialized, '1');
+  safeStorageSet(STORAGE_KEYS.onboardingDone, '1');
+
+  document.getElementById('onboardingModal').style.display = 'none';
+  refreshEverything();
+  showToast('โหลดข้อมูลตัวอย่างเรียบร้อยแล้วค่ะ!', 'success');
+}
+
+// ============================================================================
 // 2. Default Categories & Voice Keywords
 // ============================================================================
 const DEFAULT_CATEGORY_GROUPS = {
   expense: [
     { name: 'อาหาร/ของกิน', keywords: ['อาหาร', 'ข้าว', 'กับข้าว', 'กาแฟ', 'เครื่องดื่ม', 'กิน'] },
-    { name: 'ไข่ไก่', keywords: ['ไข่', 'ไข่ไก่'] },
-    { name: 'ค่าเดินทาง/น้ำมัน', keywords: ['เดินทาง', 'รถเมล์', 'น้ำมัน', 'แท็กซี่'] },
-    { name: 'ค่าเน็ต/รายเดือน', keywords: ['เน็ต', 'ค่าเน็ต', 'อินเทอร์เน็ต', 'โทรศัพท์', 'youtube', 'gemini', 'รายเดือน'] },
-    { name: 'ผ่อนของ/หนี้สิน', keywords: ['ผ่อน', 'ค่างวด', 'หนี้', 'มือถือ', 'สมาร์ทโฟน', 'อุปกรณ์'] },
-    { name: 'หวย', keywords: ['หวย', 'ลอตเตอรี่', 'สลากกินแบ่ง', 'แทงหวย'] },
-    { name: 'ของใช้/อื่นๆ', keywords: ['อื่นๆ', 'ซื้อของ', 'ค่าใช้จ่าย'] }
+    { name: 'ค่าเดินทาง/น้ำมัน', keywords: ['เดินทาง', 'รถเมล์', 'น้ำมัน', 'แท็กซี่', 'ทางด่วน'] },
+    { name: 'ค่าเน็ต/รายเดือน', keywords: ['เน็ต', 'ค่าเน็ต', 'อินเทอร์เน็ต', 'โทรศัพท์', 'รายเดือน'] },
+    { name: 'ผ่อนของ/หนี้สิน', keywords: ['ผ่อน', 'ค่างวด', 'หนี้', 'มือถือ', 'อุปกรณ์'] },
+    { name: 'ของใช้/อื่นๆ', keywords: ['อื่นๆ', 'ซื้อของ', 'ค่าใช้จ่าย', 'ของใช้'] }
   ],
   income: [
     { name: 'รายรับหลักประจำเดือน', keywords: ['รายรับหลัก', 'เงินเดือน', 'เงินประจำ', 'เงินเข้าประจำ'] },
@@ -142,7 +505,6 @@ let fixedMonthlyReserve = 0;
 let currentType = 'รายจ่าย';
 let activeQuickShortcutGroup = 'expense';
 const QUICK_GROUPS = { expense: 'รายจ่าย', income: 'รายรับ', transfer: 'โอนเงิน' };
-const QUICK_DEFAULTS = { expense: 3, income: 3, transfer: 3 };
 let quickShortcuts = loadQuickShortcuts();
 let uiPreferences = loadUiPreferences();
 let expression = '';
@@ -227,7 +589,6 @@ function loadQuickShortcutsFromObject(saved) {
 function saveQuickShortcuts() {
   safeStorageSet(STORAGE_KEYS.quickShortcuts, JSON.stringify(quickShortcuts));
 }
-function quickGroupForType(type) { return type === 'รายรับ' ? 'income' : type === 'โอน' ? 'transfer' : 'expense'; }
 function renderQuickShortcutBar() {
   const root = document.getElementById('quickShortcutBar');
   if (!root) return;
@@ -243,7 +604,6 @@ function renderQuickShortcutSettings() {
   const root = document.getElementById('quickShortcutSettings');
   if (!root) return;
   const groups = Object.keys(QUICK_GROUPS);
-  const accountOptions = accounts.map(a => `<option value="${escapeHTML(a.id)}">${escapeHTML(a.name)}</option>`).join('');
   root.innerHTML = `<div class="quick-visibility-row"><span>แสดงปุ่มลัดในหน้าจดบัญชี</span><button type="button" class="visibility-toggle ${uiPreferences.showQuickShortcuts ? 'is-on' : ''}" onclick="setQuickShortcutsVisibility(${!uiPreferences.showQuickShortcuts})">${uiPreferences.showQuickShortcuts ? 'แสดงอยู่' : 'ซ่อนอยู่'}</button></div>` + groups.map(group => {
     const categoryKey = group === 'expense' ? 'expense' : group === 'income' ? 'income' : 'transfer';
     const cats = categoryGroups[categoryKey] || [];
@@ -274,11 +634,6 @@ function saveQuickShortcutField(event) {
   saveQuickShortcuts();
   renderQuickShortcutBar();
 }
-function setQuickShortcutGroup(group) {
-  if (!QUICK_GROUPS[group]) return;
-  activeQuickShortcutGroup = group;
-  renderQuickShortcutBar();
-}
 function applyQuickShortcut(group, index) {
   const item = quickShortcuts[group]?.[index];
   if (!item || !item.label) return;
@@ -307,15 +662,14 @@ function applyQuickShortcut(group, index) {
   renderQuickShortcutBar();
 }
 
-
 function fmtMoney(n) {
   return (Number(n) || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 function localDateKey(d) {
   const x = new Date(d);
-  if (Number.isNaN(x.getTime())) return '2026-11-23';
-  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+  const valid = Number.isNaN(x.getTime()) ? new Date() : x;
+  return `${valid.getFullYear()}-${String(valid.getMonth() + 1).padStart(2, '0')}-${String(valid.getDate()).padStart(2, '0')}`;
 }
 
 function formatThaiDate(dateStr) {
@@ -328,9 +682,9 @@ function formatThaiDate(dateStr) {
 
 function seedInitialDataIfFirstRun() {
   if (safeStorageGet(STORAGE_KEYS.initialized, null) === '1') return;
-  const seedAccounts = JSON.parse(JSON.stringify(APP_CONFIG.defaultAccounts));
-  const seedInvest = JSON.parse(JSON.stringify(APP_CONFIG.defaultInvestState));
-  const seedInst = JSON.parse(JSON.stringify(APP_CONFIG.defaultInstallments));
+  const seedAccounts = JSON.parse(JSON.stringify(APP_CONFIG.defaultAccounts || []));
+  const seedInvest = JSON.parse(JSON.stringify(APP_CONFIG.defaultInvestState || {}));
+  const seedInst = JSON.parse(JSON.stringify(APP_CONFIG.defaultInstallments || []));
   const seedRec = JSON.parse(JSON.stringify(APP_CONFIG.defaultRecurringBills || []));
   const seedCats = JSON.parse(JSON.stringify(DEFAULT_CATEGORY_GROUPS));
   const seedReserve = Number(APP_CONFIG.defaultFixedReserve) || 0;
@@ -347,9 +701,9 @@ function seedInitialDataIfFirstRun() {
 
 function loadAllStateFromStorage() {
   transactions = safeJSON(STORAGE_KEYS.transactions, [], Array.isArray);
-  accounts = safeJSON(STORAGE_KEYS.accounts, JSON.parse(JSON.stringify(APP_CONFIG.defaultAccounts)), Array.isArray);
-  investState = safeJSON(STORAGE_KEYS.investState, JSON.parse(JSON.stringify(APP_CONFIG.defaultInvestState)), v => v && typeof v === 'object');
-  installments = safeJSON(STORAGE_KEYS.installments, JSON.parse(JSON.stringify(APP_CONFIG.defaultInstallments)), Array.isArray);
+  accounts = safeJSON(STORAGE_KEYS.accounts, JSON.parse(JSON.stringify(APP_CONFIG.defaultAccounts || [])), Array.isArray);
+  investState = safeJSON(STORAGE_KEYS.investState, JSON.parse(JSON.stringify(APP_CONFIG.defaultInvestState || {})), v => v && typeof v === 'object');
+  installments = safeJSON(STORAGE_KEYS.installments, JSON.parse(JSON.stringify(APP_CONFIG.defaultInstallments || [])), Array.isArray);
 
   const rawRec = safeStorageGet(STORAGE_KEYS.recurringBills, null);
   if (rawRec === null) {
@@ -360,7 +714,7 @@ function loadAllStateFromStorage() {
   }
 
   categoryGroups = safeJSON(STORAGE_KEYS.categories, JSON.parse(JSON.stringify(DEFAULT_CATEGORY_GROUPS)), v => v && typeof v === 'object');
-  const resRaw = safeStorageGet(STORAGE_KEYS.fixedReserve, String(APP_CONFIG.defaultFixedReserve));
+  const resRaw = safeStorageGet(STORAGE_KEYS.fixedReserve, String(APP_CONFIG.defaultFixedReserve || 0));
   fixedMonthlyReserve = Number.isFinite(Number(resRaw)) ? Number(resRaw) : 0;
 }
 
@@ -550,18 +904,32 @@ function advanceDateOneMonth(dateStr, dueDay) {
   return `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
 }
 
-function payNextInstallment(planId) {
+async function payNextInstallment(planId) {
   const plan = installments.find(p => p.id === planId);
   if (!plan) return;
   const m = calcInstallmentMetrics(plan);
-  if (m.remainingCount <= 0) return alert('รายการนี้ผ่อนครบทุกงวดแล้วค่ะ!');
+  if (m.remainingCount <= 0) return showToast('รายการนี้ผ่อนครบทุกงวดแล้วค่ะ!', 'success');
 
   const nextNo = m.paid + 1;
   const amt = m.nextInstallmentAmount;
-  const targetAcc = accounts.find(a => a.id === 'acc-main-bank') || accounts[0];
-  const accName = targetAcc ? targetAcc.name : 'บัญชีหลัก';
 
-  if (!confirm(`ยืนยันชำระค่างวด “${plan.name}”\nงวดที่ ${nextNo}/${m.total} จำนวน ${fmtMoney(amt)} บาท\nตัดจากบัญชี: ${accName} ใช่ไหมคะ?`)) return;
+  let selectedAccId = '';
+  if (accounts.length > 1) {
+    selectedAccId = await appSelectAccountPrompt(
+      `ชำระค่างวด “${plan.name}”
+งวดที่ ${nextNo}/${m.total} จำนวน ${fmtMoney(amt)} บาท`,
+      'ยืนยันชำระค่างวดผ่อน'
+    );
+    if (!selectedAccId) return;
+  } else {
+    const targetAcc = accounts[0];
+    const accName = targetAcc ? targetAcc.name : 'บัญชีหลัก';
+    const ok = await appConfirm(`ยืนยันชำระค่างวด “${plan.name}”
+งวดที่ ${nextNo}/${m.total} จำนวน ${fmtMoney(amt)} บาท
+ตัดจากบัญชี: ${accName}`, 'ยืนยันชำระค่างวดผ่อน');
+    if (!ok) return;
+    selectedAccId = targetAcc ? targetAcc.id : '';
+  }
 
   const todayStr = localDateKey(new Date());
   transactions.push({
@@ -570,7 +938,7 @@ function payNextInstallment(planId) {
     time: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }),
     type: 'รายจ่าย',
     category: 'ผ่อนของ/หนี้สิน',
-    accountId: targetAcc ? targetAcc.id : '',
+    accountId: selectedAccId,
     amount: amt,
     note: `ค่างวด ${plan.name} (งวดที่ ${nextNo}/${m.total})`
   });
@@ -583,10 +951,10 @@ function payNextInstallment(planId) {
   saveInstallments();
 
   refreshEverything();
-  alert(`บันทึกชำระงวดที่ ${nextNo}/${m.total} (${fmtMoney(amt)} ฿) เรียบร้อยแล้วค่ะ!`);
+  showToast(`ชำระงวดที่ ${nextNo}/${m.total} (${fmtMoney(amt)} ฿) เรียบร้อยค่ะ`, 'success');
 }
 
-function payRecurringBill(billId) {
+async function payRecurringBill(billId) {
   const bill = recurringBills.find(b => b.id === billId);
   if (!bill) return;
 
@@ -597,18 +965,33 @@ function payRecurringBill(billId) {
     || /dca|s&p|กองทุน|ลงทุน/i.test(`${bill.name} ${bill.category}`);
 
   const txType = isInvestBill ? 'ลงทุน' : 'รายจ่าย';
-  const targetAcc = accounts.find(a => a.id === 'acc-main-bank') || accounts[0];
-  const accName = targetAcc ? targetAcc.name : 'บัญชีหลัก';
   const actionLabel = txType === 'ลงทุน' ? 'ตัดเงินลงทุน DCA' : 'ชำระบิลประจำ';
 
   const todayStr = localDateKey(new Date());
   const dueStr = String(bill.nextDueDate || '');
   const isAdvanceNextMonth = dueStr.slice(0, 7) > todayStr.slice(0, 7);
   const advanceHint = isAdvanceNextMonth
-    ? `\n(จ่ายล่วงหน้ารอบ ${formatThaiDate(dueStr)} — หักยอดเงินสดวันนี้ทันที)`
+    ? `
+(จ่ายล่วงหน้ารอบ ${formatThaiDate(dueStr)} — หักยอดเงินสดวันนี้ทันที)`
     : '';
 
-  if (!confirm(`ยืนยัน${actionLabel} “${bill.name}”\nจำนวน ${fmtMoney(amt)} บาท\nตัดจากบัญชี: ${accName}${advanceHint} ใช่ไหมคะ?`)) return;
+  let selectedAccId = '';
+  if (accounts.length > 1) {
+    selectedAccId = await appSelectAccountPrompt(
+      `${actionLabel} “${bill.name}”
+จำนวน ${fmtMoney(amt)} บาท${advanceHint}`,
+      `ยืนยัน${actionLabel}`
+    );
+    if (!selectedAccId) return;
+  } else {
+    const targetAcc = accounts[0];
+    const accName = targetAcc ? targetAcc.name : 'บัญชีหลัก';
+    const ok = await appConfirm(`ยืนยัน${actionLabel} “${bill.name}”
+จำนวน ${fmtMoney(amt)} บาท
+ตัดจากบัญชี: ${accName}${advanceHint}`, `ยืนยัน${actionLabel}`);
+    if (!ok) return;
+    selectedAccId = targetAcc ? targetAcc.id : '';
+  }
 
   transactions.push({
     id: 'tx-' + Date.now(),
@@ -616,7 +999,7 @@ function payRecurringBill(billId) {
     time: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }),
     type: txType,
     category: bill.category || (txType === 'ลงทุน' ? 'กองทุนดัชนีหุ้น' : 'ของใช้/อื่นๆ'),
-    accountId: targetAcc ? targetAcc.id : '',
+    accountId: selectedAccId,
     amount: Number(amt.toFixed(2)),
     note: `${bill.name} (รอบวันที่ ${formatThaiDate(bill.nextDueDate)})`
   });
@@ -627,7 +1010,7 @@ function payRecurringBill(billId) {
   saveRecurringBills();
 
   refreshEverything();
-  alert(`บันทึก${actionLabel} “${bill.name}” (${fmtMoney(amt)} ฿) หักจาก ${accName} และเลื่อนรอบบิลถัดไปเป็น ${formatThaiDate(bill.nextDueDate)} เรียบร้อยแล้วค่ะ!`);
+  showToast(`บันทึก${actionLabel} (${fmtMoney(amt)} ฿) เรียบร้อยค่ะ`, 'success');
 }
 
 // ============================================================================
@@ -796,12 +1179,13 @@ function processSpokenCommand(spoken) {
   } else {
     setType('รายจ่าย');
   }
+  showToast('แปลงเสียงลงฟอร์มแล้ว ตรวจสอบและกดบันทึกได้เลยค่ะ', 'info');
 }
 
 function startVoice() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
-    alert('เบราว์เซอร์นี้ไม่รองรับการสั่งงานด้วยเสียงค่ะ แนะนำเปิดผ่าน Google Chrome นะคะ');
+    appAlert('เบราว์เซอร์หรืออุปกรณ์นี้ไม่รองรับการสั่งงานด้วยเสียงค่ะ แนะนำเปิดผ่าน Google Chrome บน Android นะคะ', 'ไม่รองรับคำสั่งเสียง');
     return;
   }
   const rec = new SR();
@@ -811,7 +1195,7 @@ function startVoice() {
   const mic = document.getElementById('micBtn');
   rec.onstart = () => mic && mic.classList.add('listening');
   rec.onend = () => mic && mic.classList.remove('listening');
-  rec.onerror = () => alert('รับเสียงไม่สำเร็จ ลองกดไมค์พูดอีกครั้งนะคะ');
+  rec.onerror = () => showToast('รับเสียงไม่สำเร็จ ลองกดไมค์พูดอีกครั้งนะคะ', 'error');
   rec.onresult = e => processSpokenCommand(e.results[0][0].transcript);
   rec.start();
 }
@@ -856,7 +1240,7 @@ function calc() {
     document.getElementById('display').innerText = expression;
     return Number(expression);
   } catch (_) {
-    alert('รูปแบบตัวเลขไม่ถูกต้องค่ะ');
+    showToast('รูปแบบตัวเลขไม่ถูกต้องค่ะ', 'error');
     return null;
   }
 }
@@ -877,9 +1261,14 @@ function clearNoteField() {
 }
 
 function addItem() {
+  if (!accounts.length) {
+    appAlert('ยังไม่มีบัญชีเงินสดหรือธนาคาร กรุณาเพิ่มบัญชีก่อนบันทึกรายการค่ะ', 'ยังไม่มีบัญชี');
+    switchTab('assets');
+    return;
+  }
   const amount = calc();
   if (!amount || amount <= 0) {
-    alert('กรุณากดจำนวนเงินก่อนบันทึกค่ะ');
+    showToast('กรุณากดจำนวนเงินก่อนบันทึกค่ะ', 'error');
     return;
   }
   const dateVal = document.getElementById('txDate').value || localDateKey(new Date());
@@ -900,24 +1289,32 @@ function addItem() {
   updateNoteClearBtn();
   clearAll();
   refreshEverything();
+  showToast(`บันทึก${tx.type} ${fmtMoney(tx.amount)} ฿ แล้วค่ะ`, 'success');
 }
 
-function deleteTransaction(id) {
+async function deleteTransaction(id) {
   const tx = transactions.find(t => t.id === id);
   if (!tx) return;
-  if (!confirm(`ต้องการลบรายการ “${tx.category} (${fmtMoney(tx.amount)} ฿)” ใช่ไหมคะ?\nยอดเงินในบัญชี/พอร์ตจะปรับคืนให้อัตโนมัติค่ะ`)) return;
+  const ok = await appConfirm(`ต้องการลบรายการ “${tx.category} (${fmtMoney(tx.amount)} ฿)” ใช่ไหมคะ?
+ยอดเงินในบัญชี/พอร์ตจะปรับคืนให้อัตโนมัติค่ะ`, 'ลบรายการบันทึก', true);
+  if (!ok) return;
   transactions = transactions.filter(t => t.id !== id);
   saveTransactions();
   refreshEverything();
   if (document.getElementById('allHistoryModal')?.style.display === 'flex') {
     renderAllHistoryModal();
   }
+  showToast('ลบรายการเรียบร้อยแล้วค่ะ', 'info');
 }
 
 function addInvestment() {
+  if (!accounts.length) {
+    appAlert('ยังไม่มีบัญชีเงินสดสำหรับตัดเงินลงทุน กรุณาเพิ่มบัญชีก่อนค่ะ', 'ยังไม่มีบัญชี');
+    return;
+  }
   const amount = Number(document.getElementById('investAmount').value);
   if (!Number.isFinite(amount) || amount <= 0) {
-    alert('กรุณาระบุจำนวนเงินลงทุนให้ถูกต้องค่ะ');
+    showToast('กรุณาระบุจำนวนเงินลงทุนให้ถูกต้องค่ะ', 'error');
     return;
   }
   const assetName = document.getElementById('investAsset').value;
@@ -940,11 +1337,11 @@ function addInvestment() {
   document.getElementById('investAmount').value = '';
   document.getElementById('investNote').value = '';
   refreshEverything();
-  alert(`บันทึกการลงทุน ${assetName} จำนวน ${fmtMoney(amount)} ฿ (หักจาก ${accountLabel(fromAccId)}) เรียบร้อยแล้วค่ะ!`);
+  showToast(`ลงทุน ${assetName} ${fmtMoney(amount)} ฿ เรียบร้อยค่ะ`, 'success');
 }
 
 // ============================================================================
-// 7B. History Manager: Add Past / Edit / Delete Transactions (v2.2)
+// 7B. History Manager: Add Past / Edit / Delete Transactions
 // ============================================================================
 function buildTransactionCardHTML(t) {
   const isInc = t.type === 'รายรับ';
@@ -1094,7 +1491,7 @@ function saveTransactionEdit() {
   const note = document.getElementById('txEditNote').value.trim();
 
   if (!Number.isFinite(amount) || amount <= 0) {
-    return alert('กรุณาระบุจำนวนเงินให้ถูกต้องค่ะ');
+    return showToast('กรุณาระบุจำนวนเงินให้ถูกต้องค่ะ', 'error');
   }
 
   let accountId = '';
@@ -1105,11 +1502,11 @@ function saveTransactionEdit() {
     fromAccountId = document.getElementById('txEditFromAccount').value;
     toAccountId = document.getElementById('txEditToAccount').value;
     if (!fromAccountId || !toAccountId || fromAccountId === toAccountId) {
-      return alert('กรุณาเลือกบัญชีต้นทางและบัญชีปลายทางให้ต่างกันค่ะ');
+      return showToast('กรุณาเลือกบัญชีต้นทางและปลายทางให้ต่างกันค่ะ', 'error');
     }
   } else {
     accountId = document.getElementById('txEditAccount').value;
-    if (!accountId) return alert('กรุณาเลือกบัญชีค่ะ');
+    if (!accountId) return showToast('กรุณาเลือกบัญชีค่ะ', 'error');
   }
 
   const cleanAmount = Number(amount.toFixed(2));
@@ -1160,10 +1557,11 @@ function saveTransactionEdit() {
   if (document.getElementById('allHistoryModal')?.style.display === 'flex') {
     renderAllHistoryModal();
   }
+  showToast('บันทึกรายการเรียบร้อยแล้วค่ะ', 'success');
 }
 
 // ============================================================================
-// 7C. Dynamic AI Clipboard Summary Generator (100% Dynamic from Live State)
+// 7C. Dynamic AI Clipboard Summary Generator
 // ============================================================================
 function buildDynamicFinancialSummaryText() {
   const now = new Date();
@@ -1171,7 +1569,6 @@ function buildDynamicFinancialSummaryText() {
   const thaiNow = now.toLocaleDateString('th-TH', { day: 'numeric', month: 'long', year: 'numeric' });
   const thaiMonth = now.toLocaleDateString('th-TH', { month: 'long', year: 'numeric' });
 
-  // 1. บัญชีเงินสด & พอร์ตลงทุน (ดึงตามชื่อและยอดจริงทั้งหมดแบบ Dynamic)
   const cashReady = totalLiquidCashBalance();
   const investTotal = totalInvestmentPortfolio();
 
@@ -1185,7 +1582,6 @@ function buildDynamicFinancialSummaryText() {
     ? allInvNames.map(name => `  - ${name}: ${fmtMoney(getInvestmentGroupBalance(name))} ฿`).join('\n')
     : '  - ยังไม่มีพอร์ตลงทุน';
 
-  // 2. งวดผ่อนรอชำระ & หนี้คงเหลือ
   const dueInst = getCurrentMonthDueInstallments();
   const dueInstTotal = dueInst.reduce((s, x) => s + x.metrics.nextInstallmentAmount, 0);
   const totalRemainingDebt = installments.reduce((s, p) => s + calcInstallmentMetrics(p).remainingDebt, 0);
@@ -1200,7 +1596,6 @@ function buildDynamicFinancialSummaryText() {
       }).join('\n')
     : '  - ไม่มีรายการผ่อนชำระ';
 
-  // 3. บิลรอชำระ & รายการจ่ายประจำ
   const dueRec = getCurrentMonthDueRecurringBills();
   const dueRecTotal = dueRec.reduce((s, x) => s + x.remainingAmount, 0);
 
@@ -1216,7 +1611,6 @@ function buildDynamicFinancialSummaryText() {
       }).join('\n')
     : '  - ไม่มีรายการจ่ายประจำ';
 
-  // 4. กระแสเงินสดเดือนนี้ + ยอดแยกหมวดหมู่จริง (Dynamic ตามรายการที่มี)
   let mInc = 0, mExp = 0;
   const expByCat = {};
   const incByCat = {};
@@ -1253,7 +1647,6 @@ function buildDynamicFinancialSummaryText() {
     ? incCatEntries.map(([cat, val]) => `  - ${cat}: +${fmtMoney(val)} ฿`).join('\n')
     : '  - ยังไม่มีรายรับในเดือนนี้';
 
-  // 5. รายการเคลื่อนไหวล่าสุด (10 รายการล่าสุด)
   const recentTxs = [...transactions]
     .sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')))
     .slice(0, 10);
@@ -1335,6 +1728,7 @@ async function copyFinancialSummaryForAI() {
   }
 
   if (copied) {
+    showToast('คัดลอกสรุปลงคลิปบอร์ดแล้ว นำไปวางในแอป AI ได้เลยค่ะ', 'success');
     if (btn) {
       const orig = '📋 สรุปข้อมูลทั้งหมดลงคลิปบอร์ด (สำหรับคุยกับ AI)';
       btn.textContent = '✓ คัดลอกสรุปข้อมูลลงคลิปบอร์ดแล้ว!';
@@ -1345,12 +1739,12 @@ async function copyFinancialSummaryForAI() {
       }, 2600);
     }
   } else {
-    alert('เบราว์เซอร์บล็อกการคัดลอกอัตโนมัติค่ะ ลองกดอีกครั้งนะคะ');
+    showToast('คัดลอกไม่สำเร็จ ลองกดอีกครั้งนะคะ', 'error');
   }
 }
 
 // ============================================================================
-// 8. Rendering: History, Due Alerts, Dashboard (Safe-to-Spend), Assets, Calendar
+// 8. Rendering: History, Due Alerts, Dashboard, Assets, Calendar
 // ============================================================================
 function renderDueAlerts() {
   const now = new Date();
@@ -1528,7 +1922,7 @@ function renderSummary() {
 }
 
 // ============================================================================
-// 8B. Analytics Dashboard (Offline Pure SVG Charts — v2.3)
+// 8B. Analytics Dashboard (Offline Pure SVG Charts)
 // ============================================================================
 let dashboardPeriodMonths = 3;
 
@@ -1563,7 +1957,6 @@ function renderAnalyticsDashboard() {
   const now = new Date();
   const curYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
-  // --- 1. Donut Chart: โครงสร้างภาระและการใช้เงินเดือนนี้ ---
   let variableExp = 0;
   let paidInstallmentExp = 0;
   let paidInvestExp = 0;
@@ -1580,7 +1973,6 @@ function renderAnalyticsDashboard() {
     }
   });
 
-  // รวมภาระผ่อนและบิลประจำรอบเดือนนี้ (ทั้งที่จ่ายแล้วและรอชำระ) เพื่อให้เห็นโครงสร้างภาระจริง
   const dueInstAmt = getCurrentMonthDueInstallments().reduce((s, x) => s + x.metrics.nextInstallmentAmount, 0);
   const totalInstCommitment = paidInstallmentExp + dueInstAmt;
 
@@ -1632,7 +2024,6 @@ function renderAnalyticsDashboard() {
     `;
   }
 
-  // --- Insight Banner ---
   if (insightEl) {
     const activePlans = installments.map(p => ({ name: p.name, m: calcInstallmentMetrics(p) })).filter(x => x.m.remainingCount > 0);
     activePlans.sort((a, b) => a.m.remainingCount - b.m.remainingCount);
@@ -1645,7 +2036,6 @@ function renderAnalyticsDashboard() {
     }
   }
 
-  // --- 2. Grouped Bar Chart: รายรับ vs รายจ่าย ---
   const monthsList = getRecentMonthsList(dashboardPeriodMonths);
   const monthlyStats = monthsList.map(m => {
     let inc = 0, exp = 0;
@@ -1692,19 +2082,15 @@ function renderAnalyticsDashboard() {
 
   barChartEl.innerHTML = `<svg viewBox="0 0 ${svgW} ${svgH}">${gridLines}${barsSvg}</svg>`;
 
-  // --- 3. Line Chart: แนวโน้มพอร์ตลงทุน vs หนี้ผ่อนคงเหลือ ---
-  // คำนวณย้อนหลังแต่ละเดือนจากยอดปัจจุบัน + ประวัติลงทุน/จ่ายผ่อนในระบบ
   const currentInvest = totalInvestmentPortfolio();
   const currentDebt = installments.reduce((s, p) => s + calcInstallmentMetrics(p).remainingDebt, 0);
 
   const trendPoints = monthsList.map(m => {
-    // หาเงินลงทุนที่เกิดขึ้นหลังเดือนนั้น เพื่อย้อนกลับไปหามูลค่าพอร์ต ณ สิ้นเดือนนั้น
     const investAfter = transactions
       .filter(t => t.type === 'ลงทุน' && String(t.date || '').slice(0, 7) > m.ym)
       .reduce((s, t) => s + (Number(t.amount) || 0), 0);
     const estInvest = Math.max(0, currentInvest - investAfter);
 
-    // หาค่างวดผ่อนที่จ่ายไปแล้วหลังเดือนนั้น เพื่อย้อนกลับไปหายอดหนี้ ณ สิ้นเดือนนั้น
     const debtPaidAfter = transactions
       .filter(t => t.type === 'รายจ่าย' && t.category === 'ผ่อนของ/หนี้สิน' && String(t.date || '').slice(0, 7) > m.ym)
       .reduce((s, t) => s + (Number(t.amount) || 0), 0);
@@ -1748,7 +2134,6 @@ function renderAnalyticsDashboard() {
     ${trendDotsSvg}
   </svg>`;
 }
-
 
 function renderInvestments() {
   const groups = categoryGroups.investment || [];
@@ -1831,7 +2216,7 @@ function renderAssets() {
 
   if (instBox) {
     if (!installments.length) {
-      instBox.innerHTML = '<div class="empty-msg">ยังไม่มีรายการผ่อนชำระ กด "+ เพิ่มรายการผ่อน" ด้านบนได้ค่ะ</div>';
+      instBox.innerHTML = '<div class="empty-msg">ยังไม่มีรายการผ่อนชำระ กด "+ เพิ่มผ่อน" ด้านบนได้ค่ะ</div>';
     } else {
       instBox.innerHTML = installments.map(p => {
         const m = calcInstallmentMetrics(p);
@@ -2044,6 +2429,7 @@ function renderCalendar() {
   document.getElementById('calendarMonthLabel').textContent = new Date(y, m, 1).toLocaleDateString('th-TH', { month: 'long', year: 'numeric' });
   const first = new Date(y, m, 1).getDay();
   const days = new Date(y, m + 1, 0).getDate();
+  const todayKey = localDateKey(new Date());
 
   let html = '';
   for (let i = 0; i < first; i++) html += '<div class="calendar-cell empty"></div>';
@@ -2053,7 +2439,8 @@ function renderCalendar() {
     const types = [...new Set(dayTxs.map(t => t.type))];
     const hasDue = installments.some(p => calcInstallmentMetrics(p).remainingCount > 0 && p.nextDueDate === key);
     const hasRec = recurringBills.some(b => b.nextDueDate === key);
-    html += `<button class="calendar-cell ${selectedCalendarDate === key ? 'selected' : ''} ${d === 29 ? 'is-29' : ''}" onclick="selectCalendarDate('${key}')">
+    const isToday = key === todayKey;
+    html += `<button class="calendar-cell ${selectedCalendarDate === key ? 'selected' : ''} ${isToday ? 'today-cell' : ''}" onclick="selectCalendarDate('${key}')">
       <span>${d}</span>
       <i class="calendar-dots">
         ${types.map(t => `<em class="${t === 'รายรับ' ? 'income-dot' : t === 'โอน' ? 'transfer-dot' : t === 'ลงทุน' ? 'invest-dot' : 'expense-dot'}"></em>`).join('')}
@@ -2251,10 +2638,10 @@ function saveRecurringBill() {
   const note = document.getElementById('recurringNote').value.trim();
 
   if (!name || !Number.isFinite(amount) || amount <= 0) {
-    return alert('กรุณาตรวจสอบชื่อรายการและยอดเงินให้ถูกต้องค่ะ');
+    return showToast('กรุณาตรวจสอบชื่อรายการและยอดเงินให้ถูกต้องค่ะ', 'error');
   }
   if (frequency === 'monthly' && (dueDay < 1 || dueDay > 31)) {
-    return alert('กรุณาระบุวันตัดรอบทุกเดือนระหว่าง 1–31 ค่ะ');
+    return showToast('กรุณาระบุวันตัดรอบทุกเดือนระหว่าง 1–31 ค่ะ', 'error');
   }
 
   const payload = {
@@ -2276,15 +2663,18 @@ function saveRecurringBill() {
   saveRecurringBills();
   closeRecurringEditor();
   refreshEverything();
+  showToast('บันทึกรายการจ่ายประจำเรียบร้อยค่ะ', 'success');
 }
 
-function deleteRecurringBill(id) {
+async function deleteRecurringBill(id) {
   const b = recurringBills.find(x => x.id === id);
   if (!b) return;
-  if (!confirm(`ต้องการลบรายการจ่ายประจำ “${b.name}” ออกใช่ไหมคะ?`)) return;
+  const ok = await appConfirm(`ต้องการลบรายการจ่ายประจำ “${b.name}” ออกใช่ไหมคะ?`, 'ลบรายการจ่ายประจำ', true);
+  if (!ok) return;
   recurringBills = recurringBills.filter(x => x.id !== id);
   saveRecurringBills();
   refreshEverything();
+  showToast('ลบรายการจ่ายประจำแล้วค่ะ', 'info');
 }
 
 function openAccountEditor(id = '') {
@@ -2302,7 +2692,7 @@ function saveAccount() {
   const name = document.getElementById('accountName').value.trim();
   const type = document.getElementById('accountType').value;
   const opening = Number(document.getElementById('accountOpening').value) || 0;
-  if (!name) return alert('กรุณาระบุชื่อบัญชีค่ะ');
+  if (!name) return showToast('กรุณากรอกชื่อบัญชีค่ะ', 'error');
   if (id) {
     Object.assign(accounts.find(a => a.id === id), { name, type, opening });
   } else {
@@ -2311,122 +2701,145 @@ function saveAccount() {
   saveAccounts();
   closeAccountEditor();
   refreshEverything();
+  showToast('บันทึกบัญชีเรียบร้อยแล้วค่ะ', 'success');
 }
 
 function showAccountDetail(id) {
-  const a = accounts.find(x => x.id === id);
+  const acc = accounts.find(a => a.id === id);
   const box = document.getElementById('accountDetail');
-  if (!a || !box) return;
-  const hiddenSet = new Set(Array.isArray(a.hiddenTxKeys) ? a.hiddenTxKeys : []);
+  if (!acc || !box) return;
+  const hiddenSet = new Set(Array.isArray(acc.hiddenTxKeys) ? acc.hiddenTxKeys : []);
   const rows = transactions
     .filter(t => !hiddenSet.has(txFingerprint(t)) && (t.accountId === id || t.fromAccountId === id || t.toAccountId === id))
-    .sort((x, y) => y.date.localeCompare(x.date));
+    .slice().reverse().slice(0, 12);
+
   box.style.display = 'block';
   box.innerHTML = `<div class="detail-top">
-    <div><div class="eyebrow">ACCOUNT HISTORY</div><h3>${escapeHTML(a.name)}</h3></div>
-    <button class="icon-action" onclick="document.getElementById('accountDetail').style.display='none'">×</button>
-  </div>
-  <div class="detail-list" style="margin-top:10px">
-    ${rows.length ? rows.map(t => {
-      const escId = escapeHTML(t.id).replace(/'/g, "\\'");
-      return `<div class="transaction-row">
-        <span class="transaction-copy"><b>${escapeHTML(t.category)}</b><small>${escapeHTML(formatThaiDate(t.date))}${t.note ? ' · ' + escapeHTML(t.note) : ''}</small></span>
-        <strong>${fmtMoney(t.amount)} ฿</strong>
-        <button type="button" class="edit-btn" style="min-width:28px;min-height:28px;font-size:12px" onclick="openTransactionEditor('${escId}')">✎</button>
-        <button type="button" class="del-btn" style="min-width:28px;min-height:28px;font-size:12px" onclick="deleteTransaction('${escId}')">✕</button>
-      </div>`;
-    }).join('') : '<div class="empty-msg">ยังไม่มีรายการเคลื่อนไหวในบัญชีนี้</div>'}
-  </div>`;
+      <div><div class="eyebrow">ACCOUNT DETAIL</div><h3>${escapeHTML(acc.name)}</h3></div>
+      <div style="display:flex;gap:6px">
+        <button class="secondary-btn" style="min-height:36px;padding:4px 10px" onclick="openAccountEditor('${acc.id}')">ตั้งค่าบัญชี</button>
+        <button class="danger-small" onclick="deleteAccount('${acc.id}')">ลบ</button>
+      </div>
+    </div>
+    <p style="color:#93c5fd;font-size:14px">ยอดเงินปัจจุบัน: <strong>${fmtMoney(accountBalance(acc))} ฿</strong> (ยอดตั้งต้น ${fmtMoney(acc.opening)} ฿)</p>
+    ${rows.length ? rows.map(t => `<div class="transaction-row">
+      <span class="transaction-copy"><b>${escapeHTML(t.category)}</b><small>${escapeHTML(formatThaiDate(t.date))} · ${escapeHTML(t.note || t.type)}</small></span>
+      <strong>${fmtMoney(t.amount)} ฿</strong>
+    </div>`).join('') : '<div class="empty-msg">ไม่มีรายการเคลื่อนไหวในบัญชีนี้</div>'}`;
 }
 
-function editAccountCurrentBalance(id) {
-  const a = accounts.find(x => x.id === id);
-  if (!a) return;
-  const current = accountBalance(a);
-  const input = prompt(`แก้ไขยอดเงินปัจจุบันของ “${a.name}” (บาท):`, String(current));
-  if (input === null) return;
-  const target = Number(String(input).replace(/,/g, '').trim());
-  if (!Number.isFinite(target)) return alert('กรุณาระบุตัวเลขให้ถูกต้องค่ะ');
-  const txNet = current - (Number(a.opening) || 0);
-  a.opening = Number((target - txNet).toFixed(2));
+async function deleteAccount(id) {
+  if (accounts.length <= 1) return showToast('ต้องมีอย่างน้อย 1 บัญชีหลักค่ะ', 'error');
+  const ok = await appConfirm('ต้องการลบบัญชีนี้ใช่ไหมคะ?', 'ลบบัญชี', true);
+  if (!ok) return;
+  accounts = accounts.filter(a => a.id !== id);
+  saveAccounts();
+  document.getElementById('accountDetail').style.display = 'none';
+  refreshEverything();
+  showToast('ลบบัญชีเรียบร้อยแล้วค่ะ', 'info');
+}
+
+async function editAccountCurrentBalance(id) {
+  const acc = accounts.find(a => a.id === id);
+  if (!acc) return;
+  const cur = accountBalance(acc);
+  const raw = await appPrompt(`แก้ไขยอดเงินปัจจุบันของ “${acc.name}” (บาท):`, String(cur), 'แก้ไขยอดเงินบัญชี', 'number');
+  if (raw === null) return;
+  const target = Number(String(raw).replace(/,/g, '').trim());
+  if (!Number.isFinite(target)) return showToast('กรุณากรอกตัวเลขที่ถูกต้องค่ะ', 'error');
+  const delta = Number((target - cur).toFixed(2));
+  acc.opening = Number(((Number(acc.opening) || 0) + delta).toFixed(2));
   saveAccounts();
   refreshEverything();
+  showToast(`ปรับยอด ${acc.name} เป็น ${fmtMoney(target)} ฿ แล้วค่ะ`, 'success');
 }
 
-function zeroAccountBalance(id) {
-  const a = accounts.find(x => x.id === id);
-  if (!a) return;
-  if (!confirm(`เคลียร์ยอดเงินของ “${a.name}” ให้เป็น 0.00 บาท ใช่ไหมคะ?`)) return;
-  const current = accountBalance(a);
-  const txNet = current - (Number(a.opening) || 0);
-  a.opening = Number((0 - txNet).toFixed(2));
+async function zeroAccountBalance(id) {
+  const acc = accounts.find(a => a.id === id);
+  if (!acc) return;
+  const cur = accountBalance(acc);
+  if (cur === 0) return showToast('ยอดเงินเป็น 0.00 บาทอยู่แล้วค่ะ', 'info');
+  const ok = await appConfirm(`ต้องการเคลียร์ยอดเงินของ “${acc.name}” ให้เป็น 0.00 บาท ใช่ไหมคะ?
+(ประวัติรายการจะยังอยู่ครบ)`, 'เคลียร์ยอดเป็นศูนย์');
+  if (!ok) return;
+  acc.opening = Number(((Number(acc.opening) || 0) - cur).toFixed(2));
   saveAccounts();
   refreshEverything();
+  showToast('เคลียร์ยอดเป็น 0.00 ฿ แล้วค่ะ', 'success');
 }
 
-function clearAccountHistoryKeepBalance(id) {
-  const a = accounts.find(x => x.id === id);
-  if (!a) return;
-  const preserved = accountBalance(a);
-  if (!confirm(`ล้าง History ของ “${a.name}” ทั้งหมดใช่ไหมคะ?\n(ยอดเงินปัจจุบัน ${fmtMoney(preserved)} บาท จะยังคงอยู่เท่าเดิมค่ะ)`)) return;
-  const hiddenSet = new Set(Array.isArray(a.hiddenTxKeys) ? a.hiddenTxKeys : []);
+async function clearAccountHistoryKeepBalance(id) {
+  const acc = accounts.find(a => a.id === id);
+  if (!acc) return;
+  const cur = accountBalance(acc);
+  const ok = await appConfirm(`ต้องการล้างประวัติในบัญชี “${acc.name}” โดยยังคงยอดเงินปัจจุบันไว้ที่ ${fmtMoney(cur)} บาท ใช่ไหมคะ?`, 'ล้างประวัติบัญชี');
+  if (!ok) return;
+  const keys = new Set(Array.isArray(acc.hiddenTxKeys) ? acc.hiddenTxKeys : []);
   transactions.forEach(t => {
-    if (t.accountId === id || t.fromAccountId === id || t.toAccountId === id) hiddenSet.add(txFingerprint(t));
+    if (t.accountId === id || t.fromAccountId === id || t.toAccountId === id) keys.add(txFingerprint(t));
   });
-  a.hiddenTxKeys = [...hiddenSet];
-  a.opening = preserved;
+  acc.hiddenTxKeys = [...keys];
+  acc.opening = cur;
   saveAccounts();
   refreshEverything();
+  showToast('ล้างประวัติบัญชีเรียบร้อยแล้วค่ะ', 'info');
 }
 
-function editInvestmentGroupBalance(groupName) {
-  const current = getInvestmentGroupBalance(groupName);
-  const input = prompt(`อัปเดตมูลค่าพอร์ตปัจจุบันของ “${groupName}” (บาท):`, String(current));
-  if (input === null) return;
-  const target = Number(String(input).replace(/,/g, '').trim());
-  if (!Number.isFinite(target) || target < 0) return alert('กรุณาระบุตัวเลขให้ถูกต้องค่ะ');
-  const st = investState[groupName] || { base: 0, hiddenKeys: [] };
-  const txNet = current - (Number(st.base) || 0);
-  st.base = Number((target - txNet).toFixed(2));
-  investState[groupName] = st;
+async function editInvestmentGroupBalance(name) {
+  const cur = getInvestmentGroupBalance(name);
+  const raw = await appPrompt(`แก้ไขมูลค่าพอร์ตปัจจุบันของ “${name}” (บาท):`, String(cur), 'แก้ไขมูลค่าพอร์ตลงทุน', 'number');
+  if (raw === null) return;
+  const target = Number(String(raw).replace(/,/g, '').trim());
+  if (!Number.isFinite(target) || target < 0) return showToast('กรุณากรอกตัวเลขที่ถูกต้องค่ะ', 'error');
+  const st = investState[name] || { base: 0, hiddenKeys: [] };
+  const delta = Number((target - cur).toFixed(2));
+  st.base = Number(((Number(st.base) || 0) + delta).toFixed(2));
+  investState[name] = st;
   saveInvestState();
   refreshEverything();
+  showToast(`อัปเดตพอร์ต ${name} เป็น ${fmtMoney(target)} ฿ แล้วค่ะ`, 'success');
 }
 
-function zeroInvestmentGroupBalance(groupName) {
-  if (!confirm(`เคลียร์ยอดพอร์ต “${groupName}” ให้เป็น 0.00 บาท ใช่ไหมคะ?`)) return;
-  const current = getInvestmentGroupBalance(groupName);
-  const st = investState[groupName] || { base: 0, hiddenKeys: [] };
-  const txNet = current - (Number(st.base) || 0);
-  st.base = Number((0 - txNet).toFixed(2));
-  investState[groupName] = st;
+async function zeroInvestmentGroupBalance(name) {
+  const cur = getInvestmentGroupBalance(name);
+  if (cur === 0) return showToast('มูลค่าพอร์ตเป็น 0.00 บาทอยู่แล้วค่ะ', 'info');
+  const ok = await appConfirm(`ต้องการเคลียร์ยอดลงทุน “${name}” ให้เป็น 0.00 บาท ใช่ไหมคะ?`, 'เคลียร์พอร์ตเป็นศูนย์');
+  if (!ok) return;
+  const st = investState[name] || { base: 0, hiddenKeys: [] };
+  st.base = Number(((Number(st.base) || 0) - cur).toFixed(2));
+  investState[name] = st;
   saveInvestState();
   refreshEverything();
+  showToast('เคลียร์มูลค่าพอร์ตเป็น 0.00 ฿ แล้วค่ะ', 'success');
 }
 
-function clearInvestmentGroupHistoryKeepBalance(groupName) {
-  const preserved = getInvestmentGroupBalance(groupName);
-  if (!confirm(`ล้าง History ของ “${groupName}” ใช่ไหมคะ? (ยอดพอร์ต ${fmtMoney(preserved)} บาท จะยังอยู่เท่าเดิม)`)) return;
-  const st = investState[groupName] || { base: 0, hiddenKeys: [] };
-  const hiddenSet = new Set(Array.isArray(st.hiddenKeys) ? st.hiddenKeys : []);
-  transactions.filter(t => t.type === 'ลงทุน' && t.category === groupName).forEach(t => hiddenSet.add(txFingerprint(t)));
-  st.hiddenKeys = [...hiddenSet];
-  st.base = preserved;
-  investState[groupName] = st;
+async function clearInvestmentGroupHistoryKeepBalance(name) {
+  const cur = getInvestmentGroupBalance(name);
+  const ok = await appConfirm(`ต้องการเคลียร์ประวัติของ “${name}” โดยยังคงมูลค่าปัจจุบันไว้ที่ ${fmtMoney(cur)} บาท ใช่ไหมคะ?`, 'ล้างประวัติพอร์ตลงทุน');
+  if (!ok) return;
+  const st = investState[name] || { base: 0, hiddenKeys: [] };
+  const keys = new Set(Array.isArray(st.hiddenKeys) ? st.hiddenKeys : []);
+  transactions.filter(t => t.type === 'ลงทุน' && t.category === name).forEach(t => keys.add(txFingerprint(t)));
+  st.hiddenKeys = [...keys];
+  st.base = cur;
+  investState[name] = st;
   saveInvestState();
   refreshEverything();
+  showToast('ล้างประวัติพอร์ตเรียบร้อยแล้วค่ะ', 'info');
 }
 
-function addInvestmentGroupPrompt() {
-  const name = prompt('ระบุชื่อกองทุน / สินทรัพย์ลงทุนใหม่:');
+async function addInvestmentGroupPrompt() {
+  const name = await appPrompt('ชื่อกองทุนหรือสินทรัพย์ลงทุนใหม่ (เช่น กองทุนทองคำ, หุ้นต่างประเทศ):', '', 'เพิ่มกองทุนใหม่');
   if (!name || !name.trim()) return;
   const clean = name.trim();
-  if ((categoryGroups.investment || []).some(c => normalizeTerm(c.name) === normalizeTerm(clean))) {
-    return alert('มีชื่อกองทุนนี้อยู่แล้วค่ะ');
+  categoryGroups.investment = categoryGroups.investment || [];
+  if (categoryGroups.investment.some(g => normalizeTerm(g.name) === normalizeTerm(clean))) {
+    return showToast('มีชื่อกองทุนนี้อยู่แล้วค่ะ', 'error');
   }
-  categoryGroups.investment.push({ name: clean, keywords: [clean.toLowerCase()] });
+  categoryGroups.investment.push({ name: clean, keywords: [clean] });
   saveCategoryGroups();
   refreshEverything();
+  showToast(`เพิ่มกองทุน “${clean}” แล้วค่ะ`, 'success');
 }
 
 function openLiabilityEditor(id = '') {
@@ -2438,7 +2851,7 @@ function openLiabilityEditor(id = '') {
   document.getElementById('liabilityPaidCount').value = p ? p.paidCount : 0;
   document.getElementById('liabilityAmount').value = p ? p.regularAmount : '';
   document.getElementById('liabilityLastAmount').value = (p && p.lastAmount !== p.regularAmount) ? p.lastAmount : '';
-  document.getElementById('liabilityDay').value = p ? p.dueDay : 29;
+  document.getElementById('liabilityDay').value = p ? p.dueDay : 25;
   document.getElementById('liabilityNextDue').value = p ? p.nextDueDate : localDateKey(new Date());
   document.getElementById('liabilityNote').value = p ? (p.note || '') : '';
   document.getElementById('liabilityModal').style.display = 'flex';
@@ -2447,19 +2860,18 @@ function closeLiabilityEditor() { document.getElementById('liabilityModal').styl
 function saveLiability() {
   const id = document.getElementById('liabilityEditId').value;
   const name = document.getElementById('liabilityName').value.trim();
-  const totalInstallments = Number(document.getElementById('liabilityTotalInstallments').value);
-  const paidCount = Number(document.getElementById('liabilityPaidCount').value);
+  const totalInstallments = Math.max(1, Number(document.getElementById('liabilityTotalInstallments').value) || 1);
+  const paidCount = Math.min(totalInstallments, Math.max(0, Number(document.getElementById('liabilityPaidCount').value) || 0));
   const regularAmount = Number(document.getElementById('liabilityAmount').value);
-  const lastRaw = document.getElementById('liabilityLastAmount').value.trim();
+  const lastRaw = document.getElementById('liabilityLastAmount').value;
   const lastAmount = lastRaw !== '' ? Number(lastRaw) : regularAmount;
-  const dueDay = Number(document.getElementById('liabilityDay').value) || 29;
+  const dueDay = Number(document.getElementById('liabilityDay').value) || 25;
   const nextDueDate = document.getElementById('liabilityNextDue').value || localDateKey(new Date());
   const note = document.getElementById('liabilityNote').value.trim();
 
-  if (!name || !Number.isFinite(regularAmount) || regularAmount <= 0 || totalInstallments < 1 || paidCount < 0 || paidCount > totalInstallments) {
-    return alert('กรุณาตรวจสอบชื่อรายการ จำนวนงวด และค่างวดให้ถูกต้องค่ะ');
+  if (!name || !Number.isFinite(regularAmount) || regularAmount <= 0) {
+    return showToast('กรุณากรอกชื่อรายการผ่อนและค่างวดให้ถูกต้องค่ะ', 'error');
   }
-
   const payload = { name, totalInstallments, paidCount, regularAmount, lastAmount, dueDay, nextDueDate, note };
   if (id) {
     Object.assign(installments.find(x => x.id === id), payload);
@@ -2469,73 +2881,96 @@ function saveLiability() {
   saveInstallments();
   closeLiabilityEditor();
   refreshEverything();
+  showToast('บันทึกรายการผ่อนชำระเรียบร้อยค่ะ', 'success');
 }
 
-function deleteInstallmentPlan(id) {
+async function deleteInstallmentPlan(id) {
   const p = installments.find(x => x.id === id);
   if (!p) return;
-  if (!confirm(`ต้องการลบรายการผ่อน “${p.name}” ออกทั้งหมดใช่ไหมคะ?`)) return;
+  const ok = await appConfirm(`ต้องการลบรายการผ่อน “${p.name}” ออกจากระบบใช่ไหมคะ?`, 'ลบรายการผ่อนชำระ', true);
+  if (!ok) return;
   installments = installments.filter(x => x.id !== id);
   saveInstallments();
   refreshEverything();
+  showToast('ลบรายการผ่อนชำระแล้วค่ะ', 'info');
 }
 
 function openTransferEditor() {
-  activeQuickShortcutGroup = 'transfer';
-  renderQuickShortcutBar();
+  if (accounts.length < 2) {
+    appAlert('ต้องมีบัญชีอย่างน้อย 2 บัญชีจึงจะโอนเงินระหว่างบัญชีได้ค่ะ กดเพิ่มบัญชีในหน้าทรัพย์สินก่อนนะคะ', 'มีบัญชีไม่พอสำหรับโอน');
+    return;
+  }
   fillAccountSelects();
-  document.getElementById('transferDate').value = localDateKey(new Date());
+  document.getElementById('transferFrom').value = accounts[0].id;
+  document.getElementById('transferTo').value = accounts[1].id;
   document.getElementById('transferAmount').value = '';
+  document.getElementById('transferDate').value = localDateKey(new Date());
   document.getElementById('transferNote').value = '';
   document.getElementById('transferModal').style.display = 'flex';
 }
 function closeTransferEditor() { document.getElementById('transferModal').style.display = 'none'; }
 function saveTransfer() {
-  const from = document.getElementById('transferFrom').value;
-  const to = document.getElementById('transferTo').value;
+  const fromId = document.getElementById('transferFrom').value;
+  const toId = document.getElementById('transferTo').value;
   const amount = Number(document.getElementById('transferAmount').value);
-  if (!from || !to || from === to) return alert('กรุณาเลือกบัญชีต้นทางและปลายทางให้ต่างกันค่ะ');
-  if (!Number.isFinite(amount) || amount <= 0) return alert('กรุณาระบุจำนวนเงินให้ถูกต้องค่ะ');
+  const date = document.getElementById('transferDate').value || localDateKey(new Date());
+  const category = document.getElementById('transferCategory').value || 'โอนระหว่างบัญชี';
+  const note = document.getElementById('transferNote').value.trim();
 
-  const noteExtra = document.getElementById('transferNote').value.trim();
+  if (!fromId || !toId || fromId === toId) return showToast('กรุณาเลือกบัญชีต้นทางและปลายทางให้ต่างกันค่ะ', 'error');
+  if (!Number.isFinite(amount) || amount <= 0) return showToast('กรุณากรอกจำนวนเงินโอนให้ถูกต้องค่ะ', 'error');
+
   transactions.push({
     id: 'tx-' + Date.now(),
-    date: document.getElementById('transferDate').value || localDateKey(new Date()),
+    date,
     time: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }),
     type: 'โอน',
-    category: document.getElementById('transferCategory').value || 'โอนระหว่างบัญชี',
-    fromAccountId: from,
-    toAccountId: to,
-    amount: Number(amount.toFixed(2)),
-    note: `${accountLabel(from)} → ${accountLabel(to)}${noteExtra ? ' · ' + noteExtra : ''}`
+    category,
+    fromAccountId: fromId,
+    toAccountId: toId,
+    note: note || `${accountLabel(fromId)} → ${accountLabel(toId)}`,
+    amount: Number(amount.toFixed(2))
   });
   saveTransactions();
   closeTransferEditor();
   refreshEverything();
+  showToast(`โอนเงิน ${fmtMoney(amount)} ฿ เรียบร้อยค่ะ`, 'success');
 }
 
 // ============================================================================
-// 10. Backup (JSON / CSV), Restore & Settings
+// 10. Backup, Restore, CSV Export & Settings
 // ============================================================================
-function renderBackupStats() {
-  const box = document.getElementById('backupStatsBox');
-  if (!box) return;
-  const recSum = recurringBills.reduce((s, b) => s + (Number(b.amount) || 0), 0);
-  box.innerHTML = `
-    • รายการรายรับ-รายจ่ายทั้งหมด: <strong>${transactions.length}</strong> รายการ<br>
-    • บัญชีเงินสด/ธนาคาร: <strong>${accounts.length}</strong> บัญชี (${fmtMoney(totalLiquidCashBalance())} ฿)<br>
-    • สัญญาผ่อนชำระ: <strong>${installments.length}</strong> รายการ (หนี้คงเหลือ ${fmtMoney(installments.reduce((s, p) => s + calcInstallmentMetrics(p).remainingDebt, 0))} ฿)<br>
-    • รายการจ่ายประจำ: <strong>${recurringBills.length}</strong> รายการ (รอจ่ายเดือนนี้ ${fmtMoney(getCurrentMonthDueRecurringBills().reduce((s, x) => s + x.remainingAmount, 0))} ฿)<br>
-    • เงินลงทุนทั้งหมด: <strong>${fmtMoney(totalInvestmentPortfolio())}</strong> ฿
-  `;
+function renderOptionsPage() {
   const resInput = document.getElementById('fixedMonthlyReserve');
   if (resInput) resInput.value = fixedMonthlyReserve;
+
+  const statsBox = document.getElementById('backupStatsBox');
+  if (statsBox) {
+    statsBox.innerHTML = `
+      <div>• รายการบัญชีที่บันทึกไว้ทั้งหมด: <strong>${transactions.length}</strong> รายการ</div>
+      <div>• จำนวนบัญชีเงินสด/ธนาคาร: <strong>${accounts.length}</strong> บัญชี</div>
+      <div>• สัญญาผ่อนชำระ: <strong>${installments.length}</strong> รายการ</div>
+      <div>• รายการจ่ายประจำ: <strong>${recurringBills.length}</strong> รายการ</div>
+      <div>• เวอร์ชันแอป: <strong>v${APP_CONFIG.appVersion}</strong> (Offline-First)</div>
+    `;
+  }
+  updatePinSettingsUI();
+  renderQuickShortcutSettings();
+  renderKeywordSettings();
 }
 
-function downloadBackupJSON() {
-  const payload = {
-    app: 'Personal Wallet',
-    version: '2.8-public',
+function saveFixedReserveSetting() {
+  const val = Number(document.getElementById('fixedMonthlyReserve').value) || 0;
+  fixedMonthlyReserve = Math.max(0, Number(val.toFixed(2)));
+  safeStorageSet(STORAGE_KEYS.fixedReserve, String(fixedMonthlyReserve));
+  refreshEverything();
+  showToast('บันทึกยอดเงินสำรองเรียบร้อยแล้วค่ะ', 'success');
+}
+
+function buildBackupPayloadObject() {
+  return {
+    app: 'PersonalWallet',
+    version: APP_CONFIG.appVersion,
     exportedAt: new Date().toISOString(),
     data: {
       transactions,
@@ -2545,71 +2980,95 @@ function downloadBackupJSON() {
       recurringBills,
       categoryGroups,
       fixedMonthlyReserve,
-      quickShortcuts,
-      uiPreferences
+      quickShortcuts
     }
   };
+}
+
+async function shareOrDownloadBackupJSON() {
+  const payload = buildBackupPayloadObject();
+  const jsonStr = JSON.stringify(payload, null, 2);
+  const filename = `PersonalWallet_Backup_${localDateKey(new Date())}.json`;
+
+  try {
+    const file = new File([jsonStr], filename, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        title: 'สำรองข้อมูล Personal Wallet',
+        text: `ไฟล์สำรองข้อมูลการเงิน ณ วันที่ ${formatThaiDate(localDateKey(new Date()))}`,
+        files: [file]
+      });
+      return;
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+  }
+
+  downloadBackupJSON();
+}
+
+function downloadBackupJSON() {
+  const payload = buildBackupPayloadObject();
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  const stamp = localDateKey(new Date());
-  a.href = URL.createObjectURL(blob);
-  a.download = `PersonalWallet_Backup_${stamp}.json`;
+  a.href = url;
+  a.download = `PersonalWallet_Backup_${localDateKey(new Date())}.json`;
+  document.body.appendChild(a);
   a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast('บันทึกไฟล์สำรองข้อมูล JSON เรียบร้อยค่ะ', 'success');
 }
 
 function downloadTransactionsCSV() {
   const headers = ['วันที่', 'เวลา', 'ประเภท', 'หมวดหมู่', 'บัญชี', 'จำนวนเงิน', 'หมายเหตุ'];
-  const lines = [headers.join(',')];
-  transactions.forEach(t => {
+  const rows = transactions.map(t => {
     const acc = t.type === 'โอน'
       ? `${accountLabel(t.fromAccountId)} -> ${accountLabel(t.toAccountId)}`
       : accountLabel(t.accountId);
-    const row = [
-      t.date || '',
-      t.time || '',
-      t.type || '',
-      t.category || '',
-      acc,
-      Number(t.amount) || 0,
-      t.note || ''
-    ].map(val => `"${String(val).replace(/"/g, '""')}"`);
-    lines.push(row.join(','));
+    return [t.date, t.time || '', t.type, t.category, acc, Number(t.amount || 0).toFixed(2), t.note || '']
+      .map(v => `"${String(v).replace(/"/g, '""')}"`).join(',');
   });
-  const bom = '\uFEFF';
-  const blob = new Blob([bom + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
+  a.href = url;
   a.download = `PersonalWallet_Transactions_${localDateKey(new Date())}.csv`;
+  document.body.appendChild(a);
   a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast('ส่งออกไฟล์ CSV เรียบร้อยค่ะ', 'success');
 }
 
 function handleRestoreFile(event) {
-  const file = event.target.files && event.target.files[0];
+  const file = event.target.files?.[0];
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = () => {
+  reader.onload = async (e) => {
     try {
-      const parsed = JSON.parse(String(reader.result || '{}'));
+      const parsed = JSON.parse(e.target.result);
       const d = parsed.data || parsed;
       if (!Array.isArray(d.transactions) || !Array.isArray(d.accounts)) {
-        throw new Error('โครงสร้างไฟล์สำรองไม่ถูกต้อง');
+        throw new Error('รูปแบบไฟล์ไม่ถูกต้อง');
       }
-      if (!confirm(`ยืนยันการกู้คืนข้อมูลจากไฟล์ “${file.name}” ใช่ไหมคะ?\n(ข้อมูลปัจจุบันในเครื่องจะถูกแทนที่ด้วยข้อมูลจากไฟล์สำรอง)`)) return;
+      const ok = await appConfirm(`พบข้อมูลสำรองจำนวน ${d.transactions.length} รายการ และ ${d.accounts.length} บัญชี
+ต้องการกู้คืนทับข้อมูลปัจจุบันใช่ไหมคะ?`, 'ยืนยันกู้คืนข้อมูล');
+      if (!ok) return;
 
       transactions = d.transactions;
       accounts = d.accounts;
-      investState = d.investState || {};
-      installments = Array.isArray(d.installments) ? d.installments : [];
-      recurringBills = Array.isArray(d.recurringBills) ? d.recurringBills : JSON.parse(JSON.stringify(APP_CONFIG.defaultRecurringBills || []));
-      if (d.categoryGroups) categoryGroups = d.categoryGroups;
+      if (d.investState && typeof d.investState === 'object') investState = d.investState;
+      if (Array.isArray(d.installments)) installments = d.installments;
+      if (Array.isArray(d.recurringBills)) recurringBills = d.recurringBills;
+      if (d.categoryGroups && typeof d.categoryGroups === 'object') categoryGroups = d.categoryGroups;
+      if (d.fixedMonthlyReserve !== undefined) fixedMonthlyReserve = Number(d.fixedMonthlyReserve) || 0;
       if (d.quickShortcuts && typeof d.quickShortcuts === 'object') {
         quickShortcuts = loadQuickShortcutsFromObject(d.quickShortcuts);
         saveQuickShortcuts();
       }
-      if (d.fixedMonthlyReserve !== undefined) fixedMonthlyReserve = Number(d.fixedMonthlyReserve) || 0;
-      if (d.uiPreferences && typeof d.uiPreferences === 'object') { uiPreferences = { ...uiPreferences, ...d.uiPreferences, collapsed: d.uiPreferences.collapsed || {} }; saveUiPreferences(); }
 
       saveTransactions();
       saveAccounts();
@@ -2619,14 +3078,12 @@ function handleRestoreFile(event) {
       saveCategoryGroups();
       safeStorageSet(STORAGE_KEYS.fixedReserve, String(fixedMonthlyReserve));
       safeStorageSet(STORAGE_KEYS.initialized, '1');
+      safeStorageSet(STORAGE_KEYS.onboardingDone, '1');
 
       refreshEverything();
-      applyInitialCollapseStates();
-      const recentCountSelect = document.getElementById('recentHistoryCount');
-      if (recentCountSelect) recentCountSelect.value = String(uiPreferences.recentCount);
-      alert('กู้คืนข้อมูลทั้งหมดเรียบร้อยแล้วค่ะ!');
+      showToast('กู้คืนข้อมูลทั้งหมดเรียบร้อยแล้วค่ะ!', 'success');
     } catch (err) {
-      alert('ไม่สามารถกู้คืนไฟล์นี้ได้: ' + err.message);
+      appAlert('ไม่สามารถกู้คืนไฟล์ได้: ' + err.message, 'ไฟล์สำรองไม่ถูกต้อง');
     } finally {
       event.target.value = '';
     }
@@ -2634,31 +3091,27 @@ function handleRestoreFile(event) {
   reader.readAsText(file);
 }
 
-function saveFixedReserveSetting() {
-  const val = Number(document.getElementById('fixedMonthlyReserve').value);
-  if (!Number.isFinite(val) || val < 0) return alert('กรุณาระบุตัวเลขที่ถูกต้องค่ะ');
-  fixedMonthlyReserve = Number(val.toFixed(2));
-  safeStorageSet(STORAGE_KEYS.fixedReserve, String(fixedMonthlyReserve));
-  refreshEverything();
-  alert('บันทึกยอดกันไว้เพิ่มเติมเรียบร้อยแล้วค่ะ');
-}
-
-function resetToDefaultSeedData() {
-  if (!confirm('ต้องการรีเซ็ตข้อมูลกลับเป็นค่าเริ่มต้นใช่ไหมคะ?')) return;
-  safeStorageSet(STORAGE_KEYS.initialized, '0');
-  uiPreferences.collapsed = {};
-  saveUiPreferences();
-  openActionDrawerKey = '';
+async function resetToDefaultSeedData() {
+  const ok = await appConfirm('คำเตือน: รายการบัญชี ยอดเงิน และข้อมูลทั้งหมดในเครื่องจะถูกลบออกทั้งหมดเพื่อเริ่มต้นใหม่ ยืนยันไหมคะ?', 'ล้างข้อมูลทั้งหมด', true);
+  if (!ok) return;
+  Object.values(STORAGE_KEYS).forEach(k => safeStorageRemove(k));
   seedInitialDataIfFirstRun();
   loadAllStateFromStorage();
+  quickShortcuts = loadQuickShortcuts();
   refreshEverything();
-  alert('โหลดค่าเริ่มต้นเรียบร้อยแล้วค่ะ!');
+  updatePinSettingsUI();
+  showToast('ล้างข้อมูลทั้งหมดเรียบร้อยแล้วค่ะ', 'info');
+  checkOnboardingIfNeeded();
 }
 
-function switchKeywordSubTab(tabKey) {
-  activeKeywordSubTab = tabKey;
-  document.querySelectorAll('[data-kw-tab]').forEach(btn => {
-    btn.classList.toggle('active', btn.getAttribute('data-kw-tab') === tabKey);
+// ============================================================================
+// 11. Keyword Settings Management
+// ============================================================================
+function switchKeywordSubTab(groupKey) {
+  activeKeywordSubTab = groupKey;
+  openKeywordCatKey = '';
+  document.querySelectorAll('#keywordSubTabs .sub-tab-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-kw-tab') === groupKey);
   });
   renderKeywordSettings();
 }
@@ -2671,122 +3124,159 @@ function toggleKeywordCatAccordion(catKey) {
 function renderKeywordSettings() {
   const root = document.getElementById('keywordGroups');
   if (!root) return;
-  const gKey = activeKeywordSubTab || 'expense';
-  const placeholderMap = {
-    expense: 'เพิ่มหมวดหมู่รายจ่ายใหม่...',
-    income: 'เพิ่มหมวดหมู่รายรับใหม่...',
-    investment: 'เพิ่มชื่อกองทุน / สินทรัพย์ใหม่...'
+  const labels = {
+    expense: 'รายจ่าย',
+    income: 'รายรับ',
+    investment: 'ออม / ลงทุน'
   };
-  const cats = categoryGroups[gKey] || [];
-  root.innerHTML = `
-    <form class="keyword-add" onsubmit="addCategory(event,'${gKey}')">
-      <input id="newCategory-${gKey}" type="text" maxlength="40" placeholder="${placeholderMap[gKey] || 'เพิ่มหมวดหมู่ใหม่'}">
-      <button type="submit">＋ เพิ่มหมวด</button>
-    </form>
-    ${cats.map((cat, idx) => {
-      const catKey = `${gKey}:${idx}`;
-      const isOpen = openKeywordCatKey === catKey;
-      const kwCount = (cat.keywords || []).length;
-      return `<div class="cat-accordion-item">
-        <div class="cat-accordion-head" onclick="toggleKeywordCatAccordion('${catKey}')">
+  const group = activeKeywordSubTab || 'expense';
+  const cats = categoryGroups[group] || [];
+  const label = labels[group] || 'หมวดหมู่';
+
+  const catListHtml = cats.map((cat, idx) => {
+    const accKey = `${group}:${idx}`;
+    const isOpen = openKeywordCatKey === accKey;
+    const kwCount = (cat.keywords || []).length;
+    return `
+      <div class="cat-accordion-item">
+        <div class="cat-accordion-head" onclick="toggleKeywordCatAccordion('${accKey}')">
           <strong>${escapeHTML(cat.name)}</strong>
           <div class="cat-accordion-meta">
-            <span class="kw-count-pill">${kwCount} คำ</span>
+            <span class="kw-count-pill">${kwCount} คำศัพท์</span>
             <span class="collapse-chev ${isOpen ? 'is-open' : ''}">▾</span>
           </div>
         </div>
-        ${isOpen ? `<div class="cat-accordion-body">
-          <form class="keyword-add" onsubmit="addCategoryKeyword(event,'${gKey}',${idx})" style="margin-top:10px">
-            <input id="newCatKeyword-${gKey}-${idx}" type="text" maxlength="50" placeholder="เพิ่มคำพูดจับคู่เสียง...">
-            <button type="submit">เพิ่มคำ</button>
-          </form>
-          <div class="keyword-list">
-            ${(cat.keywords || []).map((w, wi) => `<div class="keyword-chip"><span>${escapeHTML(w)}</span><button type="button" onclick="removeCategoryKeyword('${gKey}',${idx},${wi})">ลบ</button></div>`).join('')}
+        ${isOpen ? `
+          <div class="cat-accordion-body">
+            <div style="display:flex;justify-content:flex-end;margin-top:8px">
+              <button class="danger-small" onclick="deleteCategoryItem('${group}',${idx})">ลบหมวดหมู่นี้</button>
+            </div>
+            <div class="keyword-add">
+              <input id="kw_${group}_${idx}" type="text" placeholder="เพิ่มคำพูดเสียง เช่น กาแฟ, ชาเขียว">
+              <button onclick="addKeyword('${group}',${idx})">+ คำศัพท์</button>
+            </div>
+            <div class="keyword-list">
+              ${(cat.keywords || []).map(kw => `<span class="keyword-chip">${escapeHTML(kw)}<button onclick="removeKeyword('${group}',${idx},'${escapeHTML(kw).replace(/'/g, "\\'")}')">ลบ</button></span>`).join('')}
+            </div>
           </div>
-          <div style="display:flex;justify-content:flex-end;margin-top:10px">
-            <button type="button" class="danger-small" onclick="removeCategory('${gKey}',${idx})">🗑 ลบหมวดหมู่นี้</button>
-          </div>
-        </div>` : ''}
-      </div>`;
-    }).join('')}
-  `;
+        ` : ''}
+      </div>
+    `;
+  }).join('');
+
+  root.innerHTML = `<section class="keyword-group" style="border-top:0;padding-top:4px">
+    <div class="keyword-add" style="margin-bottom:10px">
+      <input id="newCat_${group}" type="text" placeholder="เพิ่มหมวดหมู่${label}ใหม่...">
+      <button onclick="addNewCategory('${group}')">+ หมวด</button>
+    </div>
+    ${catListHtml || '<div class="empty-msg">ยังไม่มีหมวดหมู่ในกลุ่มนี้ค่ะ</div>'}
+  </section>`;
 }
 
-function addCategory(e, group) {
-  e.preventDefault();
-  const input = document.getElementById(`newCategory-${group}`);
-  const name = input.value.trim();
+function addNewCategory(group) {
+  const input = document.getElementById('newCat_' + group);
+  const name = input?.value.trim();
   if (!name) return;
-  categoryGroups[group].push({ name, keywords: [name.toLowerCase()] });
+  categoryGroups[group] = categoryGroups[group] || [];
+  if (categoryGroups[group].some(c => normalizeTerm(c.name) === normalizeTerm(name))) {
+    return showToast('มีชื่อหมวดหมู่นี้อยู่แล้วค่ะ', 'error');
+  }
+  categoryGroups[group].push({ name, keywords: [name] });
   saveCategoryGroups();
+  openKeywordCatKey = `${group}:${categoryGroups[group].length - 1}`;
   refreshEverything();
+  showToast(`เพิ่มหมวดหมู่ “${name}” แล้วค่ะ`, 'success');
 }
-function removeCategory(group, idx) {
-  if (!confirm('ลบหมวดหมู่นี้ใช่ไหมคะ?')) return;
+
+async function deleteCategoryItem(group, idx) {
+  if ((categoryGroups[group] || []).length <= 1) return showToast('ต้องเหลืออย่างน้อย 1 หมวดหมู่ค่ะ', 'error');
+  const ok = await appConfirm('ต้องการลบหมวดหมู่นี้ใช่ไหมคะ?', 'ลบหมวดหมู่', true);
+  if (!ok) return;
   categoryGroups[group].splice(idx, 1);
+  openKeywordCatKey = '';
   saveCategoryGroups();
   refreshEverything();
+  showToast('ลบหมวดหมู่เรียบร้อยแล้วค่ะ', 'info');
 }
-function addCategoryKeyword(e, group, idx) {
-  e.preventDefault();
-  const input = document.getElementById(`newCatKeyword-${group}-${idx}`);
-  const word = input.value.trim();
+
+function addKeyword(group, idx) {
+  const input = document.getElementById(`kw_${group}_${idx}`);
+  const word = input?.value.trim();
   if (!word) return;
-  categoryGroups[group][idx].keywords.push(word);
-  saveCategoryGroups();
-  renderKeywordSettings();
+  const cat = categoryGroups[group][idx];
+  cat.keywords = cat.keywords || [];
+  if (!cat.keywords.some(k => normalizeTerm(k) === normalizeTerm(word))) {
+    cat.keywords.push(word);
+    saveCategoryGroups();
+    renderKeywordSettings();
+    showToast(`เพิ่มคำศัพท์ “${word}” แล้วค่ะ`, 'success');
+  }
 }
-function removeCategoryKeyword(group, idx, wi) {
-  categoryGroups[group][idx].keywords.splice(wi, 1);
+
+function removeKeyword(group, idx, word) {
+  const cat = categoryGroups[group][idx];
+  cat.keywords = (cat.keywords || []).filter(k => k !== word);
   saveCategoryGroups();
   renderKeywordSettings();
 }
 
 // ============================================================================
-// 11. Navigation & Boot Sequence
+// 12. Tab Navigation & Bootstrapping
 // ============================================================================
 function switchTab(tab) {
-  const map = {
-    calc: ['Calc', 'Calc'],
-    calendar: ['Calendar', 'Calendar'],
-    invest: ['Invest', 'Invest'],
-    sum: ['Sum', 'Summary'],
-    assets: ['Assets', 'Assets'],
-    options: ['Options', 'Options']
+  const pages = {
+    calc: 'pageCalc',
+    calendar: 'pageCalendar',
+    invest: 'pageInvest',
+    sum: 'pageSummary',
+    assets: 'pageAssets',
+    options: 'pageOptions'
   };
-  Object.entries(map).forEach(([key, [tid, pid]]) => {
-    document.getElementById('tab' + tid)?.classList.toggle('active', key === tab);
-    const page = document.getElementById('page' + pid);
-    if (page) page.style.display = key === tab ? (key === 'calc' ? 'flex' : 'block') : 'none';
+  const tabs = {
+    calc: 'tabCalc',
+    calendar: 'tabCalendar',
+    invest: 'tabInvest',
+    sum: 'tabSum',
+    assets: 'tabAssets',
+    options: 'tabOptions'
+  };
+  Object.entries(pages).forEach(([k, id]) => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = k === tab ? (k === 'calc' ? 'flex' : 'block') : 'none';
   });
-  if (tab === 'sum') renderSummary();
-  if (tab === 'invest') renderInvestments();
-  if (tab === 'assets') renderAssets();
+  Object.entries(tabs).forEach(([k, id]) => {
+    const el = document.getElementById(id);
+    if (el) el.className = k === tab ? 'nav-tab active' : 'nav-tab';
+  });
+
   if (tab === 'calendar') renderCalendar();
-  if (tab === 'options') { renderBackupStats(); renderKeywordSettings(); }
+  if (tab === 'invest') renderInvestments();
+  if (tab === 'sum') renderSummary();
+  if (tab === 'assets') renderAssets();
+  if (tab === 'options') renderOptionsPage();
 }
 
 function refreshEverything() {
+  fillAccountSelects();
   refreshCategorySelect();
   refreshInvestmentSelect();
-  fillAccountSelects();
   renderDueAlerts();
   renderRecentHistory();
+  renderBottomBar();
   renderSummary();
   renderInvestments();
   renderAssets();
   renderCalendar();
-  renderBottomBar();
-  renderBackupStats();
-  renderKeywordSettings();
-  renderQuickShortcutSettings();
-  renderQuickShortcutBar();
-  applyInitialCollapseStates();
-  const recentCountSelect = document.getElementById('recentHistoryCount');
-  if (recentCountSelect) recentCountSelect.value = String(uiPreferences.recentCount);
+  renderOptionsPage();
 }
 
-(async function bootApp() {
+function registerServiceWorker() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+}
+
+window.addEventListener('DOMContentLoaded', async () => {
   await restoreFromIndexedDBIfNeeded();
   seedInitialDataIfFirstRun();
   loadAllStateFromStorage();
@@ -2797,17 +3287,17 @@ function refreshEverything() {
   if (txDateEl) txDateEl.value = todayStr;
   if (invDateEl) invDateEl.value = todayStr;
 
-  setType('รายจ่าย');
+  const recentSel = document.getElementById('recentHistoryCount');
+  if (recentSel) recentSel.value = String(uiPreferences.recentCount);
+  applyInitialCollapseStates();
+  renderQuickShortcutBar();
   refreshEverything();
+  registerServiceWorker();
 
-  const isFileProtocol = window.location.protocol === 'file:';
-  if (isFileProtocol) {
-    const statusEl = document.getElementById('dbStatusBadge');
-    if (statusEl) statusEl.textContent = '● Local File (Offline)';
+  // Check PIN Lock first, then Onboarding if fresh install
+  updatePinSettingsUI();
+  if (/^\d{4}$/.test(safeStorageGet(STORAGE_KEYS.pinCode, ''))) {
+    openPinOverlay('unlock');
   }
-  if ('serviceWorker' in navigator && !isFileProtocol && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
-    }, { once: true });
-  }
-})();
+  checkOnboardingIfNeeded();
+});

@@ -1,23 +1,27 @@
 {
-  "name": "Personal Wallet v2.8",
-  "short_name": "Personal Wallet",
-  "description": "Local DB - จดด้วยเสียง - จัดการประวัติย้อนหลัง",
-  "start_url": "/",
-  "scope": "/",
+  "name": "Personal Wallet — จดบัญชี & ออมลงทุน",
+  "short_name": "Wallet v3.0",
+  "description": "แอปจดบันทึกรายรับรายจ่าย ตารางผ่อนชำระ บิลประจำ และพอร์ตลงทุน ใช้งานออฟไลน์ 100% เก็บข้อมูลปลอดภัยในเครื่อง",
+  "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a",
   "orientation": "portrait",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
+  "lang": "th",
+  "categories": ["finance", "productivity"],
   "icons": [
     {
-      "src": "icon-192.png",
+      "src": "./icon-192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any maskable"
     },
     {
-      "src": "icon-512.png",
+      "src": "./icon-512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ]
 }
